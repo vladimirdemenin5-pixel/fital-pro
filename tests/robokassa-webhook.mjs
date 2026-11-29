@@ -763,12 +763,26 @@ try {
   const mismatchedBridgeKey = await worker.fetch(checkoutAuthRequest(), previewBridgeEnv);
   assert.equal(mismatchedBridgeKey.status, 401);
   assert.match((await mismatchedBridgeKey.json()).error, /отклонил ключ/i);
-  productionBridgeEnv.ROBOKASSA_TEST_ACCESS_KEY = '';
+  productionBridgeEnv.ROBOKASSA_TEST_ACCESS_KEY = configuredBridgeKey;
+  const missingSecretResponse = await worker.fetch(new Request(
+    'https://fitalpro.test/internal/robokassa-test-bridge',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bridgeKey },
+      body: JSON.stringify({ action: 'authorize' })
+    }
+  ), { ...productionBridgeEnv, ROBOKASSA_TEST_ACCESS_KEY: '' });
+  assert.equal(missingSecretResponse.status, 503);
+  assert.equal((await missingSecretResponse.json()).code, 'bridge_secret_missing');
+
+  const mockedFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({ ok: false, code: 'bridge_secret_missing' }),
+    { status: 503, headers: { 'content-type': 'application/json' } }
+  );
   const missingBridgeKey = await worker.fetch(checkoutAuthRequest(), previewBridgeEnv);
   assert.equal(missingBridgeKey.status, 503);
   assert.match((await missingBridgeKey.json()).error, /отсутствует секрет/i);
-  productionBridgeEnv.ROBOKASSA_TEST_ACCESS_KEY = configuredBridgeKey;
-  const mockedFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error('simulated bridge network outage'); };
   const unavailableBridge = await worker.fetch(checkoutAuthRequest(), previewBridgeEnv);
   assert.equal(unavailableBridge.status, 503);
