@@ -1662,7 +1662,7 @@ async function forwardTestRobokassaCallback(request, env) {
   const outSum = getField(values, 'OutSum');
   const invId = getField(values, 'InvId');
   const signature = getField(values, 'SignatureValue');
-  if (!outSum || !/^[1-9]\\d*$/.test(invId) || !signature ||
+  if (!outSum || !/^[1-9]\d*$/.test(invId) || !signature ||
       !verifyRobokassaResultSignature(outSum, invId, password2, values, signature)) {
     return null;
   }
