@@ -1682,9 +1682,6 @@ async function productionTestBridge(request, env) {
   if (!expectedKey || !suppliedKey || !sameHash(md5(expectedKey), md5(suppliedKey))) {
     return json({ error: 'Not found' }, 404);
   }
-  if (!(await rateLimit(request, env, 'robokassa-test-bridge', 60, 60000))) {
-    return json({ error: 'Too many requests' }, 429);
-  }
   let body;
   try { body = await request.json(); } catch { return json({ error: 'Invalid request' }, 400); }
   const action = clean(body?.action, 32);
