@@ -44,29 +44,25 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-            echo "NOT VERIFIED: Cloudflare read-only credentials are unavailable."
-            exit 0
+            echo "FAILED: Cloudflare read-only credentials are unavailable; D1 inventory was not verified." >&2
+            exit 1
           fi
-          payload="$(curl --silent --show-error --get \
+          payload="$(curl --fail --silent --show-error --get \
             --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
             --header "Content-Type: application/json" \
-            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database" || true)"
-          if [ -z "$payload" ]; then
-            echo "NOT VERIFIED: Cloudflare D1 inventory request did not return a response."
-            exit 0
-          fi
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database")"
           printf '%s' "$payload" | node --input-type=module -e '
             let input = "";
             for await (const chunk of process.stdin) input += chunk;
             let data;
             try { data = JSON.parse(input); } catch {
-              console.log("NOT VERIFIED: Cloudflare returned a non-JSON response.");
-              process.exit(0);
+              console.error("FAILED: Cloudflare returned a non-JSON response.");
+              process.exit(1);
             }
             if (data.success !== true || !Array.isArray(data.result)) {
               const messages = Array.isArray(data.errors) ? data.errors.map(item => item.message).filter(Boolean).join("; ") : "";
-              console.log("NOT VERIFIED: D1 list permission or API response unavailable." + (messages ? " " + messages : ""));
-              process.exit(0);
+              console.error("FAILED: D1 list permission or API response unavailable." + (messages ? " " + messages : ""));
+              process.exit(1);
             }
             console.log("READ ONLY: existing D1 databases in this account:");
             for (const db of data.result) {
