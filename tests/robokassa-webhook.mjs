@@ -774,6 +774,23 @@ try {
   assert.equal(unauthorizedResponse.status, 404,
     'Preview bridge must reject requests without the shared secret');
 
+  const previewLiveOrderDb = new MockD1();
+  previewLiveOrderDb.orders.set(42, { ...order, inv_id: 42, is_test: 0, status: 'pending' });
+  const previewLiveOrderResponse = await worker.fetch(new Request(
+    'https://fitalpro.test/internal/robokassa-test-callback',
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        authorization: 'Bearer ' + bridgeSecret
+      },
+      body: new URLSearchParams(bridgeFields)
+    }
+  ), { ...previewBridgeEnv, DB: previewLiveOrderDb });
+  assert.equal(previewLiveOrderResponse.status, 403,
+    'an authenticated bridge callback must still reject a live order in Preview');
+  assert.equal(previewLiveOrderDb.payments.size, 0);
+
   const invalidFields = { ...bridgeFields, SignatureValue: 'INVALID' };
   const invalidResponse = await worker.fetch(new Request('https://fitalpro.test/webhooks/robokassa', {
     method: 'POST',
