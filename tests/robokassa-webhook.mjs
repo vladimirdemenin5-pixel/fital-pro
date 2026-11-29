@@ -389,6 +389,7 @@ const flowDb = new MockD1();
 const flowEnv = {
   DB: flowDb,
   AI: makeCheckoutAi(),
+  FITALPRO_PREVIEW_CI: '1',
   ROBOKASSA_IS_TEST: '0',
   ROBOKASSA_MERCHANT_LOGIN: 'fitalpro-test',
   ROBOKASSA_TEST_PASSWORD1: 'flow-test-password-1',
@@ -493,6 +494,50 @@ const rootCallbackResponse = await worker.fetch(new Request('https://fitalpro.te
 assert.equal(rootCallbackResponse.status, 200);
 assert.equal(await rootCallbackResponse.text(), 'OK' + invId,
   'configured root ResultURL must acknowledge the signed callback');
+
+// A browser redirect may also use POST and share the same root URL.
+// Password #1 must produce a safe GET redirect, never payment activation.
+const redirectDb = new MockD1();
+const redirectRef = 'd'.repeat(32);
+redirectDb.orders.set(77, {
+  ...order,
+  inv_id: 77,
+  client_ref: redirectRef,
+  status: 'pending',
+  is_test: 1
+});
+const redirectFields = {
+  OutSum: '990.00',
+  InvId: '77',
+  Shp_ref: redirectRef
+};
+redirectFields.SignatureValue = robokassaResultSignature(
+  redirectFields.OutSum,
+  redirectFields.InvId,
+  flowEnv.ROBOKASSA_TEST_PASSWORD1,
+  redirectFields
+);
+const postBuyerRedirect = await worker.fetch(new Request('https://fitalpro.test/?payment=success', {
+  method: 'POST',
+  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams(redirectFields)
+}), {
+  DB: redirectDb,
+  FITALPRO_PREVIEW_CI: '1',
+  ROBOKASSA_TEST_PASSWORD1: flowEnv.ROBOKASSA_TEST_PASSWORD1,
+  ROBOKASSA_TEST_PASSWORD2: flowEnv.ROBOKASSA_TEST_PASSWORD2
+});
+assert.equal(postBuyerRedirect.status, 303, 'Password #1 POST return must redirect to the homepage');
+const buyerRedirectUrl = new URL(postBuyerRedirect.headers.get('location'));
+assert.equal(buyerRedirectUrl.pathname, '/');
+assert.equal(buyerRedirectUrl.searchParams.get('payment'), 'success');
+assert.equal(buyerRedirectUrl.searchParams.get('ref'), redirectRef);
+assert.equal(redirectDb.orders.get(77).status, 'pending',
+  'SuccessURL signed with Password #1 must not mark the order paid');
+assert.equal(redirectDb.payments.size, 0,
+  'SuccessURL signed with Password #1 must not create a payment');
+assert.equal(redirectDb.subscriptions.size, 0,
+  'SuccessURL signed with Password #1 must not create a subscription');
 assert.equal(flowDb.orders.get(Number(invId)).status, 'paid',
   'the root ResultURL callback must mark the pending order as paid');
 assert.equal(flowDb.payments.size, 1);
@@ -540,6 +585,7 @@ simulationDb.orders.set(501, {
 });
 const simulationEnv = {
   DB: simulationDb,
+  FITALPRO_PREVIEW_CI: '1',
   ROBOKASSA_IS_TEST: '0',
   ROBOKASSA_TEST_ACCESS_KEY: flowEnv.ROBOKASSA_TEST_ACCESS_KEY,
   ROBOKASSA_TEST_PASSWORD2: flowEnv.ROBOKASSA_TEST_PASSWORD2
@@ -565,6 +611,7 @@ const liveClientRef = 'b'.repeat(32);
 liveCompletionDb.orders.set(88, { ...order, inv_id: 88, client_ref: liveClientRef, is_test: 0, status: 'pending' });
 const liveCompletionEnv = {
   DB: liveCompletionDb,
+  FITALPRO_PREVIEW_CI: '1',
   ROBOKASSA_IS_TEST: '0',
   ROBOKASSA_TEST_ACCESS_KEY: flowEnv.ROBOKASSA_TEST_ACCESS_KEY,
   ROBOKASSA_TEST_PASSWORD2: flowEnv.ROBOKASSA_TEST_PASSWORD2
