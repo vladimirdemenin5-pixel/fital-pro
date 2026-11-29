@@ -158,6 +158,9 @@ class MockD1 {
   }
 }
 
+// Robokassa's published MD5 examples use lowercase hexadecimal signatures.
+assert.match(robokassaResultSignature('990.00', '42', 'test-password-2', {}), /^[a-f0-9]{32}$/);
+
 const password2 = 'test-password-2';
 const env = { DB: new MockD1(), ROBOKASSA_IS_TEST: '0', ROBOKASSA_TEST_PASSWORD2: password2 };
 const order = {
