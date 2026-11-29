@@ -35,6 +35,7 @@
     },
     "vars": {
       "FITALPRO_PREVIEW_CI": "1",
+      "FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE": "1",
       "ROBOKASSA_IS_TEST": "1"
     },
     "d1_databases": [
