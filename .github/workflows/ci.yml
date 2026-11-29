@@ -15,6 +15,48 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  pr59-preview-payment-flow:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 59 && github.event.pull_request.head.ref == 'fix/robokassa-test-completion-check' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: verify
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Verify the Preview D1 configuration is isolated
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const worker = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
+          const migrations = JSON.parse(readFileSync('wrangler.preview-migrations.jsonc', 'utf8'));
+          const prod = worker.d1_databases?.find(x => x.binding === 'DB');
+          const preview = worker.previews?.d1_databases?.find(x => x.binding === 'DB');
+          const migration = migrations.d1_databases?.find(x => x.binding === 'PREVIEW_DB');
+          if (prod?.database_id !== 'd2bdb339-bc7b-420e-be7f-0496ce46a09b') throw new Error('Production D1 configuration changed.');
+          if (preview?.database_id !== '54bd4cbb-f267-4c1e-af16-cdc9b24953c1' || preview.database_name !== 'fital-pro-preview-db') throw new Error('Preview is not bound to the isolated D1.');
+          if (migration?.database_id !== preview.database_id || migration.database_name !== preview.database_name) throw new Error('Preview migration target does not match Preview D1.');
+          console.log('PASS: Preview and migrations target the separate Preview D1; Production D1 config is unchanged.');
+          NODE
+      - name: Wait for Preview deployment and verify live health endpoint
+        env:
+          FITALPRO_WORKER_URL: https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev
+        run: |
+          set -euo pipefail
+          health="$(curl --fail --silent --show-error --retry 20 --retry-delay 5 --retry-all-errors --max-time 25 "$FITALPRO_WORKER_URL/health")"
+          printf '%s' "$health" | node --input-type=module -e 'let s=""; for await (const c of process.stdin) s+=c; const d=JSON.parse(s); if (d.ok!==true || d.ai!==true || d.db!==true || d.payments!==true) throw new Error("PR 59 Preview is not ready: "+JSON.stringify({ok:d.ok,ai:d.ai,db:d.db,payments:d.payments})); console.log("PASS: live Preview Worker, AI binding, isolated D1 schema, and test Robokassa credentials are present.");'
+      - name: Verify AI generation, Preview D1 writes, signed webhook handler, and member access
+        env:
+          FITALPRO_WORKER_URL: https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev
+          FITALPRO_PREVIEW_D1_ISOLATED: 'true'
+        run: node scripts/live-ai-plans.mjs
+
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20
