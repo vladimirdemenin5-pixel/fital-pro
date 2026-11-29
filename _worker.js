@@ -35,7 +35,8 @@ const plain = (value, status = 200) => new Response(value, {
   headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }
 });
 const clean = (value, max = 500) => String(value ?? '').trim().slice(0, max);
-const md5 = (value) => createHash('md5').update(String(value), 'utf8').digest('hex').toUpperCase();
+// Robokassa examples use the canonical lowercase hexadecimal MD5 representation.
+const md5 = (value) => createHash('md5').update(String(value), 'utf8').digest('hex');
 
 function setRobokassaReceiptParameter(params, receiptJson) {
   // Robokassa expects the URL-encoded JSON as the Receipt value. URLSearchParams
@@ -1351,15 +1352,16 @@ async function ensurePendingOrdersSchema(env) {
   await pendingOrderSchemaReady;
 }
 
-async function checkout(request, env, forceTestMode = false) {
+async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '') {
   if (!env.DB) return json({ error: 'База данных пока не подключена. Оплата не создавалась.' }, 503);
   await ensurePendingOrdersSchema(env);
   const testMode = forceTestMode || env.ROBOKASSA_IS_TEST === '1';
   if (!(await rateLimit(request, env, testMode ? 'checkout-test' : 'checkout', 5, 3600000))) {
     return json({ error: 'Слишком много попыток. Попробуйте позже.' }, 429);
   }
-  const password1 = robokassaPassword(env, 1, testMode);
-  if (!env.ROBOKASSA_MERCHANT_LOGIN || !password1 || !robokassaPassword(env, 2, testMode)) {
+  const previewBridge = forceTestMode && env.FITALPRO_PREVIEW_CI === '1' && env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
+  const password1 = previewBridge ? '' : robokassaPassword(env, 1, testMode);
+  if (!previewBridge && (!env.ROBOKASSA_MERCHANT_LOGIN || !password1 || !robokassaPassword(env, 2, testMode))) {
     return json({ error: 'Приём оплаты ещё не активирован: не настроены секреты Robokassa.' }, 503);
   }
 
@@ -1416,52 +1418,49 @@ async function checkout(request, env, forceTestMode = false) {
     throw new Error('Не удалось сохранить заказ. Попробуйте ещё раз.');
   }
 
-  const merchant = clean(env.ROBOKASSA_MERCHANT_LOGIN, 120);
-  const params = new URLSearchParams();
-  params.set('MerchantLogin', merchant);
-  params.set('OutSum', product.amount);
-  params.set('InvId', String(invId));
-  params.set('Description', product.label);
-  const receipt = {
-    items: [{
-      name: product.label.slice(0, 128),
-      quantity: 1,
-      sum: Number(product.amount),
-      payment_method: 'full_prepayment',
-      payment_object: 'service',
-      tax: 'none'
-    }]
-  };
-  const receiptJson = JSON.stringify(receipt);
-  const receiptForSignature = setRobokassaReceiptParameter(params, receiptJson);
-  params.set('Culture', 'ru');
-  params.set('Encoding', 'utf-8');
-  // Test checkout omits secondary redirects; Production keeps the existing redirect parameters.
-  const { successUrl2, failUrl2 } = setRobokassaRedirectParameters(params, {
-    forceTestMode,
-    requestUrl: request.url,
-    clientRef
-  });
-  const signature = buildRobokassaPaymentSignature({
-    merchant,
-    outSum: product.amount,
-    invId,
-    receipt: receiptForSignature,
-    successUrl2,
-    failUrl2,
-    password1,
-    clientRef
-  });
-  params.set('SignatureValue', signature);
-  params.set('Shp_ref', clientRef);
-  if (testMode) params.set('IsTest', '1');
+  let confirmationUrl;
+  if (previewBridge) {
+    const bridgeResponse = await callProductionTestBridge(bridgeAccessKey, {
+      action: 'sign_checkout', inv_id: invId, client_ref: clientRef, plan: planKey
+    });
+    if (!bridgeResponse.ok || !bridgeResponse.confirmation_url) {
+      console.error('Fital Pro Preview could not obtain a Robokassa test URL:', clean(bridgeResponse.error, 180));
+      return json({ error: 'Не удалось подготовить тестовую ссылку Robokassa через защищённый Production-мост. Заказ сохранён без оплаты; повторите попытку позже.' }, 503);
+    }
+    confirmationUrl = bridgeResponse.confirmation_url;
+  } else {
+    const merchant = clean(env.ROBOKASSA_MERCHANT_LOGIN, 120);
+    const params = new URLSearchParams();
+    params.set('MerchantLogin', merchant);
+    params.set('OutSum', product.amount);
+    params.set('InvId', String(invId));
+    params.set('Description', product.label);
+    const receipt = { items: [{
+      name: product.label.slice(0, 128), quantity: 1, sum: Number(product.amount),
+      payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
+    }] };
+    const receiptForSignature = setRobokassaReceiptParameter(params, JSON.stringify(receipt));
+    params.set('Culture', 'ru');
+    params.set('Encoding', 'utf-8');
+    const { successUrl2, failUrl2 } = setRobokassaRedirectParameters(params, {
+      forceTestMode, requestUrl: request.url, clientRef
+    });
+    const signature = buildRobokassaPaymentSignature({
+      merchant, outSum: product.amount, invId, receipt: receiptForSignature,
+      successUrl2, failUrl2, password1, clientRef
+    });
+    params.set('SignatureValue', signature);
+    params.set('Shp_ref', clientRef);
+    if (testMode) params.set('IsTest', '1');
+    confirmationUrl = 'https://auth.robokassa.ru/Merchant/Index.aspx?' + params.toString();
+  }
 
   const response = json({
     ok: true,
     client_ref: clientRef,
     plan: planKey,
     amount: product.amount,
-    confirmation_url: 'https://auth.robokassa.ru/Merchant/Index.aspx?' + params.toString(),
+    confirmation_url: confirmationUrl,
     preview: {
       intro: plan.intro,
       generationMode: plan.generationMode,
@@ -1566,18 +1565,213 @@ async function aiPlanDiagnostic(request, env) {
 }
 
 async function testCheckout(request, env) {
-  const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
   const suppliedKey = clean(request.headers.get('X-Fital-Test-Key'), 256);
-  if (!expectedKey || !suppliedKey || !sameHash(md5(expectedKey), md5(suppliedKey))) {
+  if (!suppliedKey || env?.FITALPRO_PREVIEW_CI !== '1') {
     return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
   }
-  if (!env.ROBOKASSA_MERCHANT_LOGIN || !robokassaPassword(env, 1, true) || !robokassaPassword(env, 2, true)) {
-    return json({ error: 'Тестовые реквизиты Robokassa не настроены.' }, 503);
+  const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
+  if (bridgeMode) {
+    const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
+    if (!authorized.ok) return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+  } else {
+    const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
+    if (!expectedKey || !sameHash(md5(expectedKey), md5(suppliedKey)) ||
+        !env.ROBOKASSA_MERCHANT_LOGIN || !robokassaPassword(env, 1, true) || !robokassaPassword(env, 2, true)) {
+      return json({ error: 'Тестовый доступ или реквизиты Robokassa не настроены.' }, 404);
+    }
   }
-  return checkout(request, env, true);
+  return checkout(request, env, true, suppliedKey);
 }
 
-async function robokassaWebhook(request, env) {
+async function completeTestCheckout(request, env) {
+  const suppliedKey = clean(request.headers.get('X-Fital-Test-Key'), 256);
+  if (!suppliedKey || env?.FITALPRO_PREVIEW_CI !== '1') {
+    return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+  }
+  const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
+  if (bridgeMode) {
+    const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
+    if (!authorized.ok) return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+  } else {
+    const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
+    if (!expectedKey || !sameHash(md5(expectedKey), md5(suppliedKey)) || !robokassaPassword(env, 2, true)) {
+      return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+    }
+  }
+  if (!env.DB) return json({ error: 'База данных не подключена.' }, 503);
+  await ensurePendingOrdersSchema(env);
+
+  let body;
+  try { body = await request.json(); }
+  catch { return json({ error: 'Передайте корректный JSON.' }, 400); }
+  const clientRef = clean(body?.client_ref, 80);
+  if (!/^[a-f0-9]{32}$/i.test(clientRef)) {
+    return json({ error: 'Некорректный идентификатор тестового заказа.' }, 400);
+  }
+  const order = await env.DB.prepare(
+    'SELECT * FROM pending_orders WHERE client_ref=?'
+  ).bind(clientRef).first();
+  if (!order || Number(order.is_test) !== 1) {
+    return json({ error: 'Тестовый заказ не найден.' }, 404);
+  }
+  if (!['pending', 'paid'].includes(order.status)) {
+    return json({ error: 'Заказ не находится в состоянии ожидания тестового подтверждения.' }, 409);
+  }
+  let callbackSignature;
+  if (bridgeMode) {
+    const signedResult = await callProductionTestBridge(suppliedKey, {
+      action: 'sign_result', inv_id: Number(order.inv_id), client_ref: order.client_ref,
+      plan: order.plan, amount: String(order.amount)
+    });
+    if (!signedResult.ok || !signedResult.signature) {
+      return json({ error: 'Production не смог подписать внутреннее тестовое уведомление.' }, 503);
+    }
+    callbackSignature = signedResult.signature;
+  } else {
+    callbackSignature = robokassaResultSignature(
+      String(order.amount), String(order.inv_id), robokassaPassword(env, 2, true),
+      { OutSum: String(order.amount), InvId: String(order.inv_id), Shp_ref: order.client_ref }
+    );
+  }
+  const callbackFields = {
+    OutSum: String(order.amount), InvId: String(order.inv_id),
+    Shp_ref: order.client_ref, SignatureValue: callbackSignature
+  };
+  const callback = new Request(new URL('/webhooks/robokassa', request.url), {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(callbackFields).toString()
+  });
+  const result = bridgeMode
+    ? await robokassaWebhook(callback, env, { signatureVerifiedByProduction: true })
+    : await robokassaWebhook(callback, env);
+  const resultText = await result.text();
+  if (!result.ok || resultText !== 'OK' + order.inv_id) {
+    console.error('Fital Pro internal test callback failed:', result.status, clean(resultText, 160));
+    return json({ error: 'Не удалось завершить внутреннюю проверку тестового заказа.' }, 502);
+  }
+  return json({ ok: true, simulated: true, inv_id: Number(order.inv_id) });
+}
+
+const PRODUCTION_TEST_BRIDGE_URL = 'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge';
+const PREVIEW_ROBOKASSA_CALLBACK_URL = 'https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback';
+
+async function callProductionTestBridge(accessKey, payload) {
+  const key = clean(accessKey, 256);
+  if (!key) return { ok: false };
+  try {
+    const response = await fetch(PRODUCTION_TEST_BRIDGE_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15000)
+    });
+    const data = await response.json().catch(() => ({}));
+    return response.ok && data?.ok === true ? data : { ok: false, error: clean(data?.error, 160) };
+  } catch (error) {
+    console.error('Fital Pro Production test bridge request failed:', clean(error?.message, 160));
+    return { ok: false };
+  }
+}
+
+async function productionTestBridge(request, env) {
+  if (env?.FITALPRO_PREVIEW_CI === '1' || request.method !== 'POST') return json({ error: 'Not found' }, 404);
+  const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
+  const authorization = request.headers.get('authorization') || '';
+  const suppliedKey = authorization.startsWith('Bearer ') ? clean(authorization.slice(7), 256) : '';
+  if (!expectedKey || !suppliedKey || !sameHash(md5(expectedKey), md5(suppliedKey))) {
+    return json({ error: 'Not found' }, 404);
+  }
+  let body;
+  try { body = await request.json(); } catch { return json({ error: 'Invalid request' }, 400); }
+  const action = clean(body?.action, 32);
+  if (action === 'authorize') return json({ ok: true });
+  const planKey = clean(body?.plan, 40);
+  const product = PLANS[planKey];
+  const invId = Number(body?.inv_id);
+  const clientRef = clean(body?.client_ref, 80);
+  const amount = clean(body?.amount, 32);
+  if (!product || !Number.isSafeInteger(invId) || invId < 1 ||
+      !/^[a-f0-9]{32}$/i.test(clientRef)) {
+    return json({ error: 'Invalid test order details' }, 400);
+  }
+  if (action === 'sign_result') {
+    if (amount !== product.amount) return json({ error: 'Test amount mismatch' }, 400);
+    const password2 = robokassaPassword(env, 2, true);
+    if (!password2) return json({ error: 'Test Password #2 is not configured in Production' }, 503);
+    const fields = { OutSum: product.amount, InvId: String(invId), Shp_ref: clientRef };
+    return json({ ok: true, signature: robokassaResultSignature(fields.OutSum, fields.InvId, password2, fields) });
+  }
+  if (action !== 'sign_checkout') return json({ error: 'Unsupported bridge action' }, 400);
+  const merchant = clean(env.ROBOKASSA_MERCHANT_LOGIN, 120);
+  const password1 = robokassaPassword(env, 1, true);
+  if (!merchant || !password1) return json({ error: 'Test checkout credentials are not configured in Production' }, 503);
+  const params = new URLSearchParams();
+  params.set('MerchantLogin', merchant);
+  params.set('OutSum', product.amount);
+  params.set('InvId', String(invId));
+  params.set('Description', product.label);
+  const receipt = { items: [{
+    name: product.label.slice(0, 128), quantity: 1, sum: Number(product.amount),
+    payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
+  }] };
+  const receiptForSignature = setRobokassaReceiptParameter(params, JSON.stringify(receipt));
+  params.set('Culture', 'ru');
+  params.set('Encoding', 'utf-8');
+  const signature = buildRobokassaPaymentSignature({
+    merchant, outSum: product.amount, invId, receipt: receiptForSignature,
+    password1, clientRef
+  });
+  params.set('SignatureValue', signature);
+  params.set('Shp_ref', clientRef);
+  params.set('IsTest', '1');
+  return json({ ok: true, confirmation_url: 'https://auth.robokassa.ru/Merchant/Index.aspx?' + params.toString() });
+}
+
+async function forwardTestRobokassaCallback(request, env) {
+  if (env?.FITALPRO_PREVIEW_CI === '1' || request.method !== 'POST') return null;
+  const password2 = robokassaPassword(env, 2, true);
+  if (!password2) return null;
+  const values = await parsePaymentFields(request.clone());
+  const outSum = getField(values, 'OutSum');
+  const invId = getField(values, 'InvId');
+  const signature = getField(values, 'SignatureValue');
+  if (!outSum || !/^[1-9]\d*$/.test(invId) || !signature ||
+      !verifyRobokassaResultSignature(outSum, invId, password2, values, signature)) return null;
+  const bridgeKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
+  if (!bridgeKey) {
+    console.error('Fital Pro test callback bridge access key is not configured.');
+    return plain('Test callback bridge unavailable', 503);
+  }
+  try {
+    const forwarded = await fetch(PREVIEW_ROBOKASSA_CALLBACK_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: 'Bearer ' + bridgeKey },
+      body: new URLSearchParams(values).toString(),
+      signal: AbortSignal.timeout(15000)
+    });
+    const resultText = (await forwarded.text()).trim();
+    if (!forwarded.ok || resultText !== 'OK' + Number(invId)) {
+      console.error('Fital Pro Preview callback did not confirm test order:', forwarded.status, clean(resultText, 160));
+      return plain('Test callback forwarding failed', 502);
+    }
+    return plain(resultText);
+  } catch (error) {
+    console.error('Fital Pro Preview callback forwarding failed:', clean(error?.message, 160));
+    return plain('Test callback forwarding failed', 502);
+  }
+}
+
+async function receivePreviewRobokassaCallback(request, env) {
+  if (request.method !== 'POST' || env?.FITALPRO_PREVIEW_CI !== '1') return plain('Not found', 404);
+  const authorization = request.headers.get('authorization') || '';
+  const suppliedKey = authorization.startsWith('Bearer ') ? clean(authorization.slice(7), 256) : '';
+  const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
+  if (!authorized.ok) return plain('Not found', 404);
+  return await robokassaWebhook(request, env, { signatureVerifiedByProduction: true });
+}
+
+async function robokassaWebhook(request, env, options = {}) {
   if (!env.DB) return plain('Service unavailable', 503);
   await ensurePendingOrdersSchema(env);
   const values = await parsePaymentFields(request);
@@ -1593,11 +1787,17 @@ async function robokassaWebhook(request, env) {
   ).bind(invId).first();
   if (!order) return plain('Order not found', 404);
   const testMode = Number(order.is_test) === 1;
-  const password2 = robokassaPassword(env, 2, testMode);
-  if (!password2) return plain('Service unavailable', 503);
-
-  if (!verifyRobokassaResultSignature(outSum, invId, password2, values, receivedSignature)) {
-    return plain('Invalid signature', 403);
+  if (env?.FITALPRO_PREVIEW_CI === '1' && !testMode) {
+    return plain('Preview accepts test orders only', 403);
+  }
+  if (!options.signatureVerifiedByProduction) {
+    const password2 = robokassaPassword(env, 2, testMode);
+    if (!password2) return plain('Service unavailable', 503);
+    if (!verifyRobokassaResultSignature(outSum, invId, password2, values, receivedSignature)) {
+      return plain('Invalid signature', 403);
+    }
+  } else if (env?.FITALPRO_PREVIEW_CI !== '1' || !testMode) {
+    return plain('Trusted bridge accepts Preview test orders only', 403);
   }
 
   const suppliedRef = getField(values, 'Shp_ref');
@@ -1753,19 +1953,27 @@ async function verifyGitHubActionsOidc(request, env, mode = 'production') {
       claims.workflow_ref === productionWorkflowRef &&
       ['push', 'workflow_dispatch'].includes(claims.event_name) &&
       ['repo:' + repository + ':ref:refs/heads/main', 'repo:vladimirdemenin5-pixel@324070911/fital-pro@1354815283:ref:refs/heads/main'].includes(claims.sub);
-    // Preview OIDC is accepted only in the explicitly configured PR 53 Preview.
-    // Production does not define FITALPRO_PREVIEW_CI, so a PR token cannot invoke
-    // the AI-only diagnostic route on the live Worker.
-    const previewWorkflowRef = repository + '/.github/workflows/pull-request-checks.yml@refs/pull/53/merge';
+    // Preview OIDC is restricted to the exact, isolated PR Preview branches.
+    // Production does not define FITALPRO_PREVIEW_CI, so PR tokens cannot invoke
+    // diagnostics on the live Worker.
     const previewWorkflow =
       mode === 'preview' &&
       env?.FITALPRO_PREVIEW_CI === '1' &&
-      claims.ref === 'refs/pull/53/merge' &&
-      claims.workflow_ref === previewWorkflowRef &&
       claims.event_name === 'pull_request' &&
-      claims.head_ref === 'design/tilda-inspired-bold-redesign' &&
       claims.base_ref === 'main' &&
-      ['repo:' + repository + ':pull_request', 'repo:vladimirdemenin5-pixel@324070911/fital-pro@1354815283:pull_request'].includes(claims.sub);
+      ['repo:' + repository + ':pull_request', 'repo:vladimirdemenin5-pixel@324070911/fital-pro@1354815283:pull_request'].includes(claims.sub) &&
+      (
+        (
+          claims.ref === 'refs/pull/53/merge' &&
+          claims.workflow_ref === repository + '/.github/workflows/pull-request-checks.yml@refs/pull/53/merge' &&
+          claims.head_ref === 'design/tilda-inspired-bold-redesign'
+        ) ||
+        (
+          claims.ref === 'refs/pull/59/merge' &&
+          claims.workflow_ref === repository + '/.github/workflows/ci.yml@refs/pull/59/merge' &&
+          claims.head_ref === 'fix/robokassa-test-completion-check'
+        )
+      );
     if (header.alg !== 'RS256' || !header.kid ||
         claims.iss !== 'https://token.actions.githubusercontent.com' ||
         claims.aud !== 'fitalpro-ai-data-flow' ||
@@ -2382,10 +2590,76 @@ export default {
     const url = new URL(request.url);
     try {
       const previewDiagnosticPath = ['/api/ai-diagnostic', '/api/ai-data-flow-diagnostic'].includes(url.pathname);
+      const previewTestPath = ['/api/checkout-test', '/api/checkout-test/complete'].includes(url.pathname);
+      const previewWebhookPath = ['/webhooks/robokassa', '/internal/robokassa-test-callback', '/'].includes(url.pathname) &&
+        ['GET', 'POST'].includes(request.method);
       const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method);
       if (env.FITALPRO_PREVIEW_CI === '1' &&
-          ((mutatingMethod && !previewDiagnosticPath) || url.pathname === '/webhooks/robokassa')) {
-        return json({ error: 'Временный Preview: публичные записи, заказы и платёжные уведомления отключены.' }, 503);
+          mutatingMethod && !previewDiagnosticPath && !previewTestPath && !previewWebhookPath) {
+        return json({ error: 'Временный Preview: публичные записи и заказы отключены.' }, 503);
+      }
+      // The shop may point ResultURL and buyer redirects to the same Worker root.
+      // Robokassa can send either endpoint with GET or POST. Distinguish them by
+      // signature: Password #2 confirms ResultURL; Password #1 is only a browser
+      // redirect and must never mark an order as paid.
+      if (url.pathname === '/' && (request.method === 'GET' || request.method === 'POST')) {
+        let callbackFields = {};
+        if (request.method === 'GET') {
+          callbackFields = Object.fromEntries(url.searchParams.entries());
+        } else if ((request.headers.get('content-type') || '').toLowerCase().includes('application/x-www-form-urlencoded')) {
+          callbackFields = await parsePaymentFields(request.clone());
+        }
+        const outSum = getField(callbackFields, 'OutSum');
+        const invId = Number(getField(callbackFields, 'InvId'));
+        const receivedSignature = getField(callbackFields, 'SignatureValue');
+        if (outSum && Number.isSafeInteger(invId) && invId > 0 && receivedSignature) {
+          // A test checkout belongs to Preview D1. Validate its Password #1
+          // browser return before looking up InvId in Production, because the
+          // two isolated databases can independently allocate the same number.
+          if (env?.FITALPRO_PREVIEW_CI !== '1') {
+            const testPassword1 = robokassaPassword(env, 1, true);
+            const returnedRef = getField(callbackFields, 'Shp_ref');
+            if (testPassword1 && /^[a-f0-9]{32}$/i.test(returnedRef) &&
+                verifyRobokassaResultSignature(outSum, invId, testPassword1, callbackFields, receivedSignature)) {
+              const previewReturn = new URL('https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/');
+              previewReturn.searchParams.set('payment', 'success');
+              previewReturn.searchParams.set('ref', returnedRef);
+              return Response.redirect(previewReturn.toString(), 303);
+            }
+          }
+          const order = env.DB
+            ? await env.DB.prepare('SELECT * FROM pending_orders WHERE inv_id=?').bind(invId).first()
+            : null;
+          if (!order) return await robokassaWebhook(request, env);
+          const testMode = Number(order.is_test) === 1;
+          const password2 = robokassaPassword(env, 2, testMode);
+          if (password2 && verifyRobokassaResultSignature(outSum, invId, password2, callbackFields, receivedSignature)) {
+            return await robokassaWebhook(request, env);
+          }
+          const password1 = robokassaPassword(env, 1, testMode);
+          if (password1 && verifyRobokassaResultSignature(outSum, invId, password1, callbackFields, receivedSignature)) {
+            if (request.method === 'POST') {
+              const suppliedRef = getField(callbackFields, 'Shp_ref');
+              if (!suppliedRef || suppliedRef !== order.client_ref) {
+                return plain('Order reference mismatch', 400);
+              }
+              // Static assets accept the buyer's return as GET. Preserve a
+              // configured payment=fail marker and add the private order ref
+              // so the homepage can poll paymentStatus. Password #1 itself
+              // never changes payment or subscription state.
+              const redirectUrl = new URL(request.url);
+              redirectUrl.pathname = '/';
+              redirectUrl.searchParams.set('ref', order.client_ref);
+              return Response.redirect(redirectUrl.toString(), 303);
+            }
+            // A valid Password #1 GET is a browser redirect, not a notification.
+            // Let the homepage read ref/Shp_ref and poll paymentStatus.
+          } else {
+            // Invalid or unrecognized signatures are rejected by the ResultURL
+            // handler (Password #2); they cannot activate access.
+            return await robokassaWebhook(request, env);
+          }
+        }
       }
       if (url.pathname === '/health' && request.method === 'GET') {
         const dbReady = await d1SchemaIsReady(env.DB);
@@ -2395,14 +2669,26 @@ export default {
           ai: !!env.AI,
           db: dbReady,
           groq: !!clean(env.GROQ_API_KEY, 300),
-          payments: !!(env.ROBOKASSA_MERCHANT_LOGIN && robokassaPassword(env, 1) && robokassaPassword(env, 2))
+          payments: !!(env.ROBOKASSA_MERCHANT_LOGIN && robokassaPassword(env, 1) && robokassaPassword(env, 2)),
+          preview_payment_config: env.FITALPRO_PREVIEW_CI === '1' ? {
+            mode: env.ROBOKASSA_IS_TEST === '1' ? 'test' : 'not-test',
+            credentials_via_production_bridge: env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1',
+            test_access_key_required_from_operator: true
+          } : undefined
         });
       }
       if (url.pathname === '/api/ai-diagnostic' && request.method === 'POST') return await aiPlanDiagnostic(request, env);
       if (url.pathname === '/api/ai-data-flow-diagnostic' && request.method === 'POST') return await aiDataFlowDiagnostic(request, env);
       if (url.pathname === '/api/checkout-test' && request.method === 'POST') return await testCheckout(request, env);
+      if (url.pathname === '/api/checkout-test/complete' && request.method === 'POST') return await completeTestCheckout(request, env);
       if (url.pathname === '/api/checkout' && request.method === 'POST') return await checkout(request, env);
+      if (url.pathname === '/internal/robokassa-test-bridge' && request.method === 'POST') return await productionTestBridge(request, env);
+      if (url.pathname === '/internal/robokassa-test-callback' && request.method === 'POST') {
+        return await receivePreviewRobokassaCallback(request, env);
+      }
       if (url.pathname === '/webhooks/robokassa' && (request.method === 'POST' || request.method === 'GET')) {
+        const forwarded = await forwardTestRobokassaCallback(request, env);
+        if (forwarded) return forwarded;
         return await robokassaWebhook(request, env);
       }
       if (url.pathname === '/api/payment-status' && request.method === 'GET') return await paymentStatus(request, env);
@@ -2422,4 +2708,4 @@ export default {
   }
 };
 
-export { setRobokassaReceiptParameter, buildRobokassaPaymentSignature, setRobokassaRedirectParameters, robokassaResultSignature, verifyRobokassaResultSignature, robokassaWebhook, paymentStatus, testCheckout, aiPlanDiagnostic, aiDataFlowDiagnostic, generateAiPlan, generateCatalogFallbackPlan, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, rebalanceDayNutrition, foodAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal };
+export { setRobokassaReceiptParameter, buildRobokassaPaymentSignature, setRobokassaRedirectParameters, robokassaResultSignature, verifyRobokassaResultSignature, robokassaWebhook, paymentStatus, testCheckout, completeTestCheckout, aiPlanDiagnostic, aiDataFlowDiagnostic, generateAiPlan, generateCatalogFallbackPlan, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, rebalanceDayNutrition, foodAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal };

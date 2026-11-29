@@ -32,6 +32,36 @@ jobs:
       - name: Run syntax and regression checks
         run: npm run check
 
+  d1-preview-isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Verify Preview and migration configs use only the isolated D1
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const worker = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
+          const migrations = JSON.parse(readFileSync('wrangler.preview-migrations.jsonc', 'utf8'));
+          const production = worker.d1_databases?.find(item => item.binding === 'DB');
+          const preview = worker.previews?.d1_databases?.find(item => item.binding === 'DB');
+          const migration = migrations.d1_databases?.find(item => item.binding === 'PREVIEW_DB');
+          if (!production || !preview || !migration) throw new Error('Production, Preview, or migration D1 binding is missing.');
+          if (production.database_name !== 'fital-pro-db' || production.database_id !== 'd2bdb339-bc7b-420e-be7f-0496ce46a09b') {
+            throw new Error('Production D1 binding was changed unexpectedly.');
+          }
+          if (preview.database_name !== 'fital-pro-preview-db' || preview.database_id !== '54bd4cbb-f267-4c1e-af16-cdc9b24953c1') {
+            throw new Error('Preview D1 binding does not target the confirmed staging database.');
+          }
+          if (migration.database_name !== preview.database_name || migration.database_id !== preview.database_id || migration.migrations_dir !== 'migrations') {
+            throw new Error('D1 migration target does not exactly match the isolated Preview database.');
+          }
+          if (preview.database_id === production.database_id) throw new Error('Preview must never share the Production D1 database.');
+          console.log('PASS: Production remains on fital-pro-db; Preview and migrations target isolated fital-pro-preview-db.');
+          NODE
+
   cloudflare-preview:
     permissions:
       contents: read
@@ -88,7 +118,7 @@ jobs:
           printf '%s' "$page" | node --input-type=module -e 'let s=""; for await (const c of process.stdin) s+=c; if (!s.includes("<html") || !s.includes("Fital")) throw new Error("Preview homepage did not load"); console.log("PASS: redesigned Fital Pro homepage is served")'
           echo "Cloudflare Preview: $FITALPRO_PREVIEW_URL"
 
-      # Run the launch-critical 7- and 14-day diagnostics independently.
+      # Run the launch-critical 7- and 14-day AI diagnostics independently.
       # The endpoint is read-only: it does not write to D1 or create payments.
       - name: Verify the real 7-day and 14-day AI plans without database writes
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-live-ai-check')

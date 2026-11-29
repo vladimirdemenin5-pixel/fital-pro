@@ -3,7 +3,8 @@ import {
   robokassaWebhook,
   paymentStatus,
   robokassaResultSignature,
-  testCheckout
+  testCheckout,
+  completeTestCheckout
 } from '../_worker.js';
 import worker from '../_worker.js';
 
@@ -156,6 +157,9 @@ class MockD1 {
     return [];
   }
 }
+
+// Robokassa's published MD5 examples use lowercase hexadecimal signatures.
+assert.match(robokassaResultSignature('990.00', '42', 'test-password-2', {}), /^[a-f0-9]{32}$/);
 
 const password2 = 'test-password-2';
 const env = { DB: new MockD1(), ROBOKASSA_IS_TEST: '0', ROBOKASSA_TEST_PASSWORD2: password2 };
@@ -324,6 +328,13 @@ const deniedTestCheckout = await testCheckout(new Request('https://fitalpro.test
 }), { ROBOKASSA_TEST_ACCESS_KEY: 'expected-key' });
 assert.equal(deniedTestCheckout.status, 404);
 
+const deniedTestCompletion = await completeTestCheckout(new Request('https://fitalpro.test/api/checkout-test/complete', {
+  method: 'POST',
+  headers: { 'X-Fital-Test-Key': 'wrong-key', 'content-type': 'application/json' },
+  body: JSON.stringify({ client_ref: 'a'.repeat(32) })
+}), { ROBOKASSA_TEST_ACCESS_KEY: 'expected-key' });
+assert.equal(deniedTestCompletion.status, 404, 'test completion must reject an invalid access key');
+
 // Production orders continue to use Password #2 even while test credentials
 // are present and the global Worker mode remains production (0).
 const livePassword2 = 'live-password-2';
@@ -381,6 +392,7 @@ const flowDb = new MockD1();
 const flowEnv = {
   DB: flowDb,
   AI: makeCheckoutAi(),
+  FITALPRO_PREVIEW_CI: '1',
   ROBOKASSA_IS_TEST: '0',
   ROBOKASSA_MERCHANT_LOGIN: 'fitalpro-test',
   ROBOKASSA_TEST_PASSWORD1: 'flow-test-password-1',
@@ -462,21 +474,156 @@ assert.ok(invId && clientRef, 'checkout must retain the order ID and private cli
 const lockedPlanResponse = await worker.fetch(new Request('https://fitalpro.test/api/plan'), flowEnv);
 assert.equal(lockedPlanResponse.status, 403, 'full plan must remain locked before the payment notification');
 
-const flowFields = {
-  OutSum: checkoutPayload.amount,
-  InvId: invId,
+// The shop's configured ResultURL is the Worker root. This signed callback
+// must be what changes the newly-created pending order into an active subscription.
+assert.equal(flowDb.orders.get(Number(invId)).status, 'pending',
+  'the order must still be pending immediately before the ResultURL callback');
+const rootCallbackFields = {
+  OutSum: String(flowDb.orders.get(Number(invId)).amount),
+  InvId: String(invId),
   Shp_ref: clientRef
 };
-flowFields.SignatureValue = robokassaResultSignature(
-  flowFields.OutSum, flowFields.InvId, flowEnv.ROBOKASSA_TEST_PASSWORD2, flowFields
+rootCallbackFields.SignatureValue = robokassaResultSignature(
+  rootCallbackFields.OutSum,
+  rootCallbackFields.InvId,
+  flowEnv.ROBOKASSA_TEST_PASSWORD2,
+  rootCallbackFields
 );
-const flowWebhook = await worker.fetch(new Request('https://fitalpro.test/webhooks/robokassa', {
+const rootCallbackResponse = await worker.fetch(new Request('https://fitalpro.test/', {
   method: 'POST',
   headers: { 'content-type': 'application/x-www-form-urlencoded' },
-  body: new URLSearchParams(flowFields)
+  body: new URLSearchParams(rootCallbackFields)
 }), flowEnv);
-assert.equal(flowWebhook.status, 200, 'a valid signed payment notification must activate the order');
-assert.equal(await flowWebhook.text(), 'OK' + invId);
+assert.equal(rootCallbackResponse.status, 200);
+assert.equal(await rootCallbackResponse.text(), 'OK' + invId,
+  'configured root ResultURL must acknowledge the signed callback');
+
+// A browser redirect may also use POST and share the same root URL.
+// Password #1 must produce a safe GET redirect, never payment activation.
+const redirectDb = new MockD1();
+
+// The configured ResultURL can use GET. Password #2 must still activate access.
+const getResultRef = 'f'.repeat(32);
+redirectDb.orders.set(78, {
+  ...order,
+  inv_id: 78,
+  client_ref: getResultRef,
+  status: 'pending',
+  is_test: 1
+});
+const getResultFields = {
+  OutSum: '990.00',
+  InvId: '78',
+  Shp_ref: getResultRef
+};
+getResultFields.SignatureValue = robokassaResultSignature(
+  getResultFields.OutSum,
+  getResultFields.InvId,
+  flowEnv.ROBOKASSA_TEST_PASSWORD2,
+  getResultFields
+);
+const getResultUrl = new URL('https://fitalpro.test/');
+for (const [key, value] of Object.entries(getResultFields)) getResultUrl.searchParams.set(key, value);
+const getResultResponse = await worker.fetch(new Request(getResultUrl, { method: 'GET' }), {
+  DB: redirectDb,
+  FITALPRO_PREVIEW_CI: '1',
+  ROBOKASSA_TEST_PASSWORD1: flowEnv.ROBOKASSA_TEST_PASSWORD1,
+  ROBOKASSA_TEST_PASSWORD2: flowEnv.ROBOKASSA_TEST_PASSWORD2
+});
+assert.equal(getResultResponse.status, 200);
+assert.equal(await getResultResponse.text(), 'OK78');
+assert.equal(redirectDb.orders.get(78).status, 'paid',
+  'GET ResultURL signed with Password #2 must activate the test order');
+
+// A GET buyer return signed with Password #1 only serves the homepage.
+const getBuyerRef = 'a'.repeat(32);
+redirectDb.orders.set(79, {
+  ...order,
+  inv_id: 79,
+  client_ref: getBuyerRef,
+  status: 'pending',
+  is_test: 1
+});
+const getBuyerFields = {
+  OutSum: '990.00',
+  InvId: '79',
+  Shp_ref: getBuyerRef
+};
+getBuyerFields.SignatureValue = robokassaResultSignature(
+  getBuyerFields.OutSum,
+  getBuyerFields.InvId,
+  flowEnv.ROBOKASSA_TEST_PASSWORD1,
+  getBuyerFields
+);
+const getBuyerUrl = new URL('https://fitalpro.test/');
+for (const [key, value] of Object.entries(getBuyerFields)) getBuyerUrl.searchParams.set(key, value);
+const paymentsBeforeGetBuyer = redirectDb.payments.size;
+const subscriptionsBeforeGetBuyer = redirectDb.subscriptions.size;
+const getBuyerResponse = await worker.fetch(new Request(getBuyerUrl, { method: 'GET' }), {
+  DB: redirectDb,
+  FITALPRO_PREVIEW_CI: '1',
+  ROBOKASSA_TEST_PASSWORD1: flowEnv.ROBOKASSA_TEST_PASSWORD1,
+  ROBOKASSA_TEST_PASSWORD2: flowEnv.ROBOKASSA_TEST_PASSWORD2,
+  ASSETS: { fetch: async () => new Response('homepage') }
+});
+assert.equal(getBuyerResponse.status, 200);
+assert.equal(await getBuyerResponse.text(), 'homepage');
+assert.equal(redirectDb.orders.get(79).status, 'pending',
+  'GET SuccessURL signed with Password #1 must not mark the order paid');
+assert.equal(redirectDb.payments.size, paymentsBeforeGetBuyer,
+  'GET SuccessURL signed with Password #1 must not add a payment');
+assert.equal(redirectDb.subscriptions.size, subscriptionsBeforeGetBuyer,
+  'GET SuccessURL signed with Password #1 must not add a subscription');
+
+// A browser redirect may also use POST and share the same root URL.
+const paymentsBeforePostBuyer = redirectDb.payments.size;
+const subscriptionsBeforePostBuyer = redirectDb.subscriptions.size;
+const redirectRef = 'd'.repeat(32);
+redirectDb.orders.set(77, {
+  ...order,
+  inv_id: 77,
+  client_ref: redirectRef,
+  status: 'pending',
+  is_test: 1
+});
+const redirectFields = {
+  OutSum: '990.00',
+  InvId: '77',
+  Shp_ref: redirectRef
+};
+redirectFields.SignatureValue = robokassaResultSignature(
+  redirectFields.OutSum,
+  redirectFields.InvId,
+  flowEnv.ROBOKASSA_TEST_PASSWORD1,
+  redirectFields
+);
+const postBuyerRedirect = await worker.fetch(new Request('https://fitalpro.test/?payment=success', {
+  method: 'POST',
+  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams(redirectFields)
+}), {
+  DB: redirectDb,
+  FITALPRO_PREVIEW_CI: '1',
+  ROBOKASSA_TEST_PASSWORD1: flowEnv.ROBOKASSA_TEST_PASSWORD1,
+  ROBOKASSA_TEST_PASSWORD2: flowEnv.ROBOKASSA_TEST_PASSWORD2
+});
+assert.equal(postBuyerRedirect.status, 303, 'Password #1 POST return must redirect to the homepage');
+const buyerRedirectUrl = new URL(postBuyerRedirect.headers.get('location'));
+assert.equal(buyerRedirectUrl.pathname, '/');
+assert.equal(buyerRedirectUrl.searchParams.get('payment'), 'success');
+assert.equal(buyerRedirectUrl.searchParams.get('ref'), redirectRef);
+assert.equal(redirectDb.orders.get(77).status, 'pending',
+  'SuccessURL signed with Password #1 must not mark the order paid');
+assert.equal(redirectDb.payments.size, paymentsBeforePostBuyer,
+  'SuccessURL signed with Password #1 must not create a payment');
+assert.equal(redirectDb.subscriptions.size, subscriptionsBeforePostBuyer,
+  'SuccessURL signed with Password #1 must not create a subscription');
+assert.equal(flowDb.orders.get(Number(invId)).status, 'paid',
+  'the root ResultURL callback must mark the pending order as paid');
+assert.equal(flowDb.payments.size, 1);
+assert.equal(flowDb.subscriptions.size, 1);
+assert.equal(flowDb.profiles.size, 1);
+assert.equal(flowDb.plans.size, 1);
 
 const flowStatusResponse = await worker.fetch(new Request(
   'https://fitalpro.test/api/payment-status?ref=' + encodeURIComponent(clientRef),
@@ -505,5 +652,242 @@ assert.equal(savedPlan.plan.week.length, 7);
 assert.equal(savedPlan.plan.week[0].day, 'День 1');
 assert.equal(savedProfile.profile.name, flowProfile.name);
 
-console.log('PASS: full test checkout -> signed payment -> active access -> personal cabinet flow');
+// Keep the protected card-free helper covered separately; it must not be
+// confused with the ResultURL callback path tested above.
+const simulationDb = new MockD1();
+const simulationRef = 'c'.repeat(32);
+simulationDb.orders.set(501, {
+  ...order,
+  inv_id: 501,
+  client_ref: simulationRef,
+  status: 'pending',
+  is_test: 1
+});
+const simulationEnv = {
+  DB: simulationDb,
+  FITALPRO_PREVIEW_CI: '1',
+  ROBOKASSA_IS_TEST: '0',
+  ROBOKASSA_TEST_ACCESS_KEY: flowEnv.ROBOKASSA_TEST_ACCESS_KEY,
+  ROBOKASSA_TEST_PASSWORD2: flowEnv.ROBOKASSA_TEST_PASSWORD2
+};
+const completionResponse = await worker.fetch(new Request('https://fitalpro.test/api/checkout-test/complete', {
+  method: 'POST',
+  headers: {
+    'content-type': 'application/json',
+    'X-Fital-Test-Key': simulationEnv.ROBOKASSA_TEST_ACCESS_KEY
+  },
+  body: JSON.stringify({ client_ref: simulationRef })
+}), simulationEnv);
+assert.equal(completionResponse.status, 200);
+const completionPayload = await completionResponse.json();
+assert.equal(completionPayload.ok, true);
+assert.equal(completionPayload.simulated, true);
+assert.equal(completionPayload.inv_id, 501);
+assert.equal(simulationDb.orders.get(501).status, 'paid');
+
+// The internal completion route must never complete an order created in live mode.
+const liveCompletionDb = new MockD1();
+const liveClientRef = 'b'.repeat(32);
+liveCompletionDb.orders.set(88, { ...order, inv_id: 88, client_ref: liveClientRef, is_test: 0, status: 'pending' });
+const liveCompletionEnv = {
+  DB: liveCompletionDb,
+  FITALPRO_PREVIEW_CI: '1',
+  ROBOKASSA_IS_TEST: '0',
+  ROBOKASSA_TEST_ACCESS_KEY: flowEnv.ROBOKASSA_TEST_ACCESS_KEY,
+  ROBOKASSA_TEST_PASSWORD2: flowEnv.ROBOKASSA_TEST_PASSWORD2
+};
+const liveCompletion = await worker.fetch(new Request('https://fitalpro.test/api/checkout-test/complete', {
+  method: 'POST',
+  headers: {
+    'content-type': 'application/json',
+    'X-Fital-Test-Key': liveCompletionEnv.ROBOKASSA_TEST_ACCESS_KEY
+  },
+  body: JSON.stringify({ client_ref: liveClientRef })
+}), liveCompletionEnv);
+assert.equal(liveCompletion.status, 404, 'test completion must reject a production order');
+assert.equal(liveCompletionDb.orders.get(88).status, 'pending');
+assert.equal(liveCompletionDb.payments.size, 0, 'test route must not create a payment for production orders');
+
+// Production ResultURL bridge: the existing test access key authenticates
+// the Production signer and the callback relay. Robokassa passwords remain in
+// Production; Preview owns the order and all subscription writes.
+const bridgeKey = 'existing-production-test-access-key';
+const previewBridgeDb = new MockD1();
+previewBridgeDb.orders.set(42, { ...order, inv_id: 42, is_test: 1, status: 'pending' });
+const previewBridgeEnv = {
+  DB: previewBridgeDb,
+  FITALPRO_PREVIEW_CI: '1',
+  FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE: '1'
+};
+const productionBridgeDb = new MockD1();
+const productionBridgeEnv = {
+  DB: productionBridgeDb,
+  ROBOKASSA_IS_TEST: '0',
+  ROBOKASSA_TEST_ACCESS_KEY: bridgeKey,
+  ROBOKASSA_MERCHANT_LOGIN: 'fitalpro-test',
+  ROBOKASSA_TEST_PASSWORD1: 'bridge-password-1',
+  ROBOKASSA_TEST_PASSWORD2: password2
+};
+const bridgeFields = { OutSum: '990.00', InvId: '42', Shp_ref: order.client_ref };
+bridgeFields.SignatureValue = robokassaResultSignature(
+  bridgeFields.OutSum, bridgeFields.InvId, password2, bridgeFields
+);
+const bridgeRequest = () => new Request('https://fitalpro.test/webhooks/robokassa', {
+  method: 'POST',
+  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams(bridgeFields)
+});
+const originalFetch = globalThis.fetch;
+let callbackBridgeCalls = 0;
+let productionBridgeCalls = 0;
+globalThis.fetch = async (input, init) => {
+  const target = String(input);
+  if (target === 'https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback') {
+    callbackBridgeCalls++;
+    return worker.fetch(new Request(input, init), previewBridgeEnv);
+  }
+  if (target === 'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge') {
+    productionBridgeCalls++;
+    return worker.fetch(new Request(input, init), productionBridgeEnv);
+  }
+  throw new Error('Unexpected test bridge destination: ' + target);
+};
+try {
+  const bridged = await worker.fetch(bridgeRequest(), productionBridgeEnv);
+  assert.equal(bridged.status, 200);
+  assert.equal(await bridged.text(), 'OK42');
+  assert.equal(callbackBridgeCalls, 1);
+  assert.equal(productionBridgeCalls, 1, 'Preview must authenticate the forwarded callback with Production');
+  assert.equal(previewBridgeDb.orders.get(42).status, 'paid');
+  assert.equal(previewBridgeDb.payments.size, 1);
+  assert.equal(previewBridgeDb.subscriptions.size, 1);
+  assert.equal(previewBridgeDb.profiles.size, 1);
+  assert.equal(previewBridgeDb.plans.size, 1);
+  assert.equal(productionBridgeDb.payments.size, 0,
+    'test payment data must never be written to Production D1');
+  assert.equal(productionBridgeDb.subscriptions.size, 0);
+
+  const unauthorizedResponse = await worker.fetch(new Request(
+    'https://fitalpro.test/internal/robokassa-test-callback',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(bridgeFields)
+    }
+  ), previewBridgeEnv);
+  assert.equal(unauthorizedResponse.status, 404,
+    'Preview bridge must reject requests without the Production test access key');
+
+  const previewLiveOrderDb = new MockD1();
+  previewLiveOrderDb.orders.set(42, { ...order, inv_id: 42, is_test: 0, status: 'pending' });
+  const previewLiveOrderResponse = await worker.fetch(new Request(
+    'https://fitalpro.test/internal/robokassa-test-callback',
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        authorization: 'Bearer ' + bridgeKey
+      },
+      body: new URLSearchParams(bridgeFields)
+    }
+  ), { ...previewBridgeEnv, DB: previewLiveOrderDb });
+  assert.equal(previewLiveOrderResponse.status, 403,
+    'an authenticated bridge callback must still reject a live order in Preview');
+  assert.equal(previewLiveOrderDb.payments.size, 0);
+
+  const invalidFields = { ...bridgeFields, SignatureValue: 'INVALID' };
+  const invalidResponse = await worker.fetch(new Request('https://fitalpro.test/webhooks/robokassa', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(invalidFields)
+  }), productionBridgeEnv);
+  assert.equal(invalidResponse.status, 404,
+    'an invalid test signature must not be forwarded or accepted');
+  assert.equal(callbackBridgeCalls, 1, 'invalid signatures must not trigger a Preview request');
+
+  const missingKeyEnv = { ...productionBridgeEnv, ROBOKASSA_TEST_ACCESS_KEY: '' };
+  const missingKeyResponse = await worker.fetch(bridgeRequest(), missingKeyEnv);
+  assert.equal(missingKeyResponse.status, 503,
+    'valid test callbacks must fail closed if the bridge access key is not configured');
+  assert.equal(productionBridgeDb.payments.size, 0);
+
+  const bridgeClientRef = 'e'.repeat(32);
+  const signerResponse = await worker.fetch(new Request(
+    'https://fitalpro.test/internal/robokassa-test-bridge',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bridgeKey },
+      body: JSON.stringify({ action: 'sign_checkout', inv_id: 42, client_ref: bridgeClientRef, plan: 'Питание' })
+    }
+  ), productionBridgeEnv);
+  assert.equal(signerResponse.status, 200);
+  const signerPayload = await signerResponse.json();
+  const signedUrl = new URL(signerPayload.confirmation_url);
+  assert.equal(signedUrl.searchParams.get('IsTest'), '1');
+  assert.equal(signedUrl.searchParams.get('MerchantLogin'), 'fitalpro-test');
+  assert.equal(signedUrl.searchParams.get('OutSum'), '990.00');
+  assert.equal(signedUrl.searchParams.get('Shp_ref'), bridgeClientRef);
+
+  const buyerReturnFields = {
+    OutSum: '990.00', InvId: '42', Shp_ref: bridgeClientRef
+  };
+  buyerReturnFields.SignatureValue = robokassaResultSignature(
+    buyerReturnFields.OutSum, buyerReturnFields.InvId, 'bridge-password-1', buyerReturnFields
+  );
+  const buyerReturnUrl = new URL('https://fitalpro.test/');
+  for (const [key, value] of Object.entries(buyerReturnFields)) buyerReturnUrl.searchParams.set(key, value);
+  const buyerReturn = await worker.fetch(new Request(buyerReturnUrl, { method: 'GET' }), productionBridgeEnv);
+  assert.equal(buyerReturn.status, 303);
+  const previewReturn = new URL(buyerReturn.headers.get('location'));
+  assert.equal(previewReturn.hostname, 'fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev');
+  assert.equal(previewReturn.pathname, '/');
+  assert.equal(previewReturn.searchParams.get('payment'), 'success');
+  assert.equal(previewReturn.searchParams.get('payment'), 'success');
+  assert.equal(previewReturn.searchParams.get('ref'), bridgeClientRef);
+
+  // Robokassa may post the browser return to SuccessURL. A test order lives
+  // only in Preview D1, so Production must validate Password #1 and redirect
+  // to Preview before attempting a Production D1 lookup.
+  const buyerReturnPost = await worker.fetch(new Request('https://fitalpro.test/', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(buyerReturnFields)
+  }), productionBridgeEnv);
+  assert.equal(buyerReturnPost.status, 303);
+  const previewPostReturn = new URL(buyerReturnPost.headers.get('location'));
+  assert.equal(previewPostReturn.hostname, 'fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev');
+  assert.equal(previewPostReturn.pathname, '/');
+  assert.equal(previewPostReturn.searchParams.get('payment'), 'success');
+  assert.equal(previewPostReturn.searchParams.get('ref'), bridgeClientRef);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+
+// A live Password #2 callback must continue through the existing local
+// Production webhook and must not be forwarded to Preview.
+const bridgeLiveDb = new MockD1();
+bridgeLiveDb.orders.set(42, { ...order, inv_id: 42, is_test: 0, status: 'pending' });
+const bridgeLiveEnv = {
+  DB: bridgeLiveDb,
+  ROBOKASSA_IS_TEST: '0',
+  ROBOKASSA_PASSWORD2: livePassword2,
+  ROBOKASSA_TEST_PASSWORD2: password2,
+  ROBOKASSA_TEST_ACCESS_KEY: bridgeKey
+};
+const liveBridgeFields = { OutSum: '990.00', InvId: '42', Shp_ref: order.client_ref };
+liveBridgeFields.SignatureValue = robokassaResultSignature(
+  liveBridgeFields.OutSum, liveBridgeFields.InvId, livePassword2, liveBridgeFields
+);
+const liveBridgeResponse = await worker.fetch(new Request('https://fitalpro.test/webhooks/robokassa', {
+  method: 'POST',
+  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams(liveBridgeFields)
+}), bridgeLiveEnv);
+assert.equal(liveBridgeResponse.status, 200);
+assert.equal(await liveBridgeResponse.text(), 'OK42');
+assert.equal(bridgeLiveDb.payments.size, 1);
+assert.ok(bridgeLiveDb.payments.has('robokassa-42'));
+assert.equal(callbackBridgeCalls, 1, 'live payment callbacks must never be forwarded to Preview');
+
+console.log('PASS: full test checkout -> signed test notification -> active access -> personal cabinet flow');
 
