@@ -811,12 +811,13 @@ try {
     'valid test callbacks must fail closed if the bridge access key is not configured');
   assert.equal(productionBridgeDb.payments.size, 0);
 
+  const bridgeClientRef = 'e'.repeat(32);
   const signerResponse = await worker.fetch(new Request(
     'https://fitalpro.test/internal/robokassa-test-bridge',
     {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bridgeKey },
-      body: JSON.stringify({ action: 'sign_checkout', inv_id: 42, client_ref: order.client_ref, plan: 'Питание' })
+      body: JSON.stringify({ action: 'sign_checkout', inv_id: 42, client_ref: bridgeClientRef, plan: 'Питание' })
     }
   ), productionBridgeEnv);
   assert.equal(signerResponse.status, 200);
@@ -825,10 +826,10 @@ try {
   assert.equal(signedUrl.searchParams.get('IsTest'), '1');
   assert.equal(signedUrl.searchParams.get('MerchantLogin'), 'fitalpro-test');
   assert.equal(signedUrl.searchParams.get('OutSum'), '990.00');
-  assert.equal(signedUrl.searchParams.get('Shp_ref'), order.client_ref);
+  assert.equal(signedUrl.searchParams.get('Shp_ref'), bridgeClientRef);
 
   const buyerReturnFields = {
-    OutSum: '990.00', InvId: '42', Shp_ref: order.client_ref
+    OutSum: '990.00', InvId: '42', Shp_ref: bridgeClientRef
   };
   buyerReturnFields.SignatureValue = robokassaResultSignature(
     buyerReturnFields.OutSum, buyerReturnFields.InvId, 'bridge-password-1', buyerReturnFields
@@ -841,7 +842,7 @@ try {
   assert.equal(previewReturn.hostname, 'fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev');
   assert.equal(previewReturn.pathname, '/robokassa-test.html');
   assert.equal(previewReturn.searchParams.get('payment'), 'success');
-  assert.equal(previewReturn.searchParams.get('ref'), order.client_ref);
+  assert.equal(previewReturn.searchParams.get('ref'), bridgeClientRef);
 } finally {
   globalThis.fetch = originalFetch;
 }
