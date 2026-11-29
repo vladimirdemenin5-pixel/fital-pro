@@ -8,7 +8,7 @@ import {
   verifyRobokassaResultSignature
 } from '../_worker.js';
 
-const md5 = value => createHash('md5').update(value, 'utf8').digest('hex').toUpperCase();
+const md5 = value => createHash('md5').update(value, 'utf8').digest('hex');
 const commonInput = {
   merchant: 'fitalpro',
   outSum: '990.00',
