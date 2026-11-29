@@ -554,6 +554,8 @@ getBuyerFields.SignatureValue = robokassaResultSignature(
 );
 const getBuyerUrl = new URL('https://fitalpro.test/');
 for (const [key, value] of Object.entries(getBuyerFields)) getBuyerUrl.searchParams.set(key, value);
+const paymentsBeforeGetBuyer = redirectDb.payments.size;
+const subscriptionsBeforeGetBuyer = redirectDb.subscriptions.size;
 const getBuyerResponse = await worker.fetch(new Request(getBuyerUrl, { method: 'GET' }), {
   DB: redirectDb,
   FITALPRO_PREVIEW_CI: '1',
@@ -565,8 +567,14 @@ assert.equal(getBuyerResponse.status, 200);
 assert.equal(await getBuyerResponse.text(), 'homepage');
 assert.equal(redirectDb.orders.get(79).status, 'pending',
   'GET SuccessURL signed with Password #1 must not mark the order paid');
+assert.equal(redirectDb.payments.size, paymentsBeforeGetBuyer,
+  'GET SuccessURL signed with Password #1 must not add a payment');
+assert.equal(redirectDb.subscriptions.size, subscriptionsBeforeGetBuyer,
+  'GET SuccessURL signed with Password #1 must not add a subscription');
 
 // A browser redirect may also use POST and share the same root URL.
+const paymentsBeforePostBuyer = redirectDb.payments.size;
+const subscriptionsBeforePostBuyer = redirectDb.subscriptions.size;
 const redirectRef = 'd'.repeat(32);
 redirectDb.orders.set(77, {
   ...order,
@@ -603,9 +611,9 @@ assert.equal(buyerRedirectUrl.searchParams.get('payment'), 'success');
 assert.equal(buyerRedirectUrl.searchParams.get('ref'), redirectRef);
 assert.equal(redirectDb.orders.get(77).status, 'pending',
   'SuccessURL signed with Password #1 must not mark the order paid');
-assert.equal(redirectDb.payments.size, 0,
+assert.equal(redirectDb.payments.size, paymentsBeforePostBuyer,
   'SuccessURL signed with Password #1 must not create a payment');
-assert.equal(redirectDb.subscriptions.size, 0,
+assert.equal(redirectDb.subscriptions.size, subscriptionsBeforePostBuyer,
   'SuccessURL signed with Password #1 must not create a subscription');
 assert.equal(flowDb.orders.get(Number(invId)).status, 'paid',
   'the root ResultURL callback must mark the pending order as paid');
