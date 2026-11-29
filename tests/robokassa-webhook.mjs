@@ -708,5 +708,116 @@ assert.equal(liveCompletion.status, 404, 'test completion must reject a producti
 assert.equal(liveCompletionDb.orders.get(88).status, 'pending');
 assert.equal(liveCompletionDb.payments.size, 0, 'test route must not create a payment for production orders');
 
+// Production ResultURL bridge: a valid test Password #2 callback is routed
+// only to the authenticated Preview endpoint, where the isolated Preview D1
+// owns the order. Production D1 must remain untouched.
+const bridgeSecret = 'shared-preview-bridge-test-secret';
+const previewBridgeDb = new MockD1();
+previewBridgeDb.orders.set(42, { ...order, inv_id: 42, is_test: 1, status: 'pending' });
+const previewBridgeEnv = {
+  DB: previewBridgeDb,
+  FITALPRO_PREVIEW_CI: '1',
+  FITALPRO_PREVIEW_BRIDGE_SECRET: bridgeSecret,
+  ROBOKASSA_TEST_PASSWORD2: password2
+};
+const productionBridgeDb = new MockD1();
+const productionBridgeEnv = {
+  DB: productionBridgeDb,
+  ROBOKASSA_IS_TEST: '0',
+  ROBOKASSA_TEST_PASSWORD2: password2,
+  FITALPRO_PREVIEW_BRIDGE_SECRET: bridgeSecret
+};
+const bridgeFields = {
+  OutSum: '990.00',
+  InvId: '42',
+  Shp_ref: order.client_ref
+};
+bridgeFields.SignatureValue = robokassaResultSignature(
+  bridgeFields.OutSum, bridgeFields.InvId, password2, bridgeFields
+);
+const bridgeRequest = () => new Request('https://fitalpro.test/webhooks/robokassa', {
+  method: 'POST',
+  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams(bridgeFields)
+});
+const originalFetch = globalThis.fetch;
+let bridgeCalls = 0;
+globalThis.fetch = async (input, init) => {
+  bridgeCalls++;
+  assert.equal(String(input), 'https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback',
+    'bridge destination must be the fixed PR #59 Preview endpoint');
+  return worker.fetch(new Request(input, init), previewBridgeEnv);
+};
+try {
+  const bridged = await worker.fetch(bridgeRequest(), productionBridgeEnv);
+  assert.equal(bridged.status, 200);
+  assert.equal(await bridged.text(), 'OK42');
+  assert.equal(bridgeCalls, 1);
+  assert.equal(previewBridgeDb.orders.get(42).status, 'paid');
+  assert.equal(previewBridgeDb.payments.size, 1);
+  assert.equal(previewBridgeDb.subscriptions.size, 1);
+  assert.equal(previewBridgeDb.profiles.size, 1);
+  assert.equal(previewBridgeDb.plans.size, 1);
+  assert.equal(productionBridgeDb.payments.size, 0,
+    'test payment data must never be written to Production D1');
+  assert.equal(productionBridgeDb.subscriptions.size, 0);
+
+  const unauthorizedFields = { ...bridgeFields };
+  const unauthorizedResponse = await worker.fetch(new Request(
+    'https://fitalpro.test/internal/robokassa-test-callback',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(unauthorizedFields)
+    }
+  ), previewBridgeEnv);
+  assert.equal(unauthorizedResponse.status, 404,
+    'Preview bridge must reject requests without the shared secret');
+
+  const invalidFields = { ...bridgeFields, SignatureValue: 'INVALID' };
+  const invalidResponse = await worker.fetch(new Request('https://fitalpro.test/webhooks/robokassa', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(invalidFields)
+  }), productionBridgeEnv);
+  assert.equal(invalidResponse.status, 404,
+    'an invalid test signature must not be forwarded or accepted');
+  assert.equal(bridgeCalls, 1, 'invalid signatures must not trigger a Preview request');
+
+  const missingSecretEnv = { ...productionBridgeEnv, FITALPRO_PREVIEW_BRIDGE_SECRET: '' };
+  const missingSecretResponse = await worker.fetch(bridgeRequest(), missingSecretEnv);
+  assert.equal(missingSecretResponse.status, 503,
+    'valid test callbacks must fail closed if the bridge is not configured');
+  assert.equal(productionBridgeDb.payments.size, 0);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+
+// A live Password #2 callback must continue through the existing local
+// Production webhook and must not be forwarded to Preview.
+const bridgeLiveDb = new MockD1();
+bridgeLiveDb.orders.set(42, { ...order, inv_id: 42, is_test: 0, status: 'pending' });
+const bridgeLiveEnv = {
+  DB: bridgeLiveDb,
+  ROBOKASSA_IS_TEST: '0',
+  ROBOKASSA_PASSWORD2: livePassword2,
+  ROBOKASSA_TEST_PASSWORD2: password2,
+  FITALPRO_PREVIEW_BRIDGE_SECRET: bridgeSecret
+};
+const liveBridgeFields = { OutSum: '990.00', InvId: '42', Shp_ref: order.client_ref };
+liveBridgeFields.SignatureValue = robokassaResultSignature(
+  liveBridgeFields.OutSum, liveBridgeFields.InvId, livePassword2, liveBridgeFields
+);
+const liveBridgeResponse = await worker.fetch(new Request('https://fitalpro.test/webhooks/robokassa', {
+  method: 'POST',
+  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams(liveBridgeFields)
+}), bridgeLiveEnv);
+assert.equal(liveBridgeResponse.status, 200);
+assert.equal(await liveBridgeResponse.text(), 'OK42');
+assert.equal(bridgeLiveDb.payments.size, 1);
+assert.ok(bridgeLiveDb.payments.has('robokassa-42'));
+assert.equal(bridgeCalls, 1, 'live payment callbacks must never be forwarded to Preview');
+
 console.log('PASS: full test checkout -> signed test notification -> active access -> personal cabinet flow');
 
