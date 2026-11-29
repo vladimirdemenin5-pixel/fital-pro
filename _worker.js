@@ -2528,7 +2528,14 @@ export default {
           ai: !!env.AI,
           db: dbReady,
           groq: !!clean(env.GROQ_API_KEY, 300),
-          payments: !!(env.ROBOKASSA_MERCHANT_LOGIN && robokassaPassword(env, 1) && robokassaPassword(env, 2))
+          payments: !!(env.ROBOKASSA_MERCHANT_LOGIN && robokassaPassword(env, 1) && robokassaPassword(env, 2)),
+          preview_payment_config: env.FITALPRO_PREVIEW_CI === '1' ? {
+            mode: env.ROBOKASSA_IS_TEST === '1' ? 'test' : 'not-test',
+            merchant_login: !!clean(env.ROBOKASSA_MERCHANT_LOGIN, 200),
+            test_password1: !!robokassaPassword(env, 1, true),
+            test_password2: !!robokassaPassword(env, 2, true),
+            test_access_key: !!clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256)
+          } : undefined
         });
       }
       if (url.pathname === '/api/ai-diagnostic' && request.method === 'POST') return await aiPlanDiagnostic(request, env);
