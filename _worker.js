@@ -1572,7 +1572,7 @@ async function testCheckout(request, env) {
   const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
   if (bridgeMode) {
     const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
-    if (!authorized.ok) return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+    if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, authorized.code === 'bridge_unreachable' ? 503 : 401);
   } else {
     const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
     if (!expectedKey || !sameHash(md5(expectedKey), md5(suppliedKey)) ||
@@ -1591,7 +1591,7 @@ async function completeTestCheckout(request, env) {
   const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
   if (bridgeMode) {
     const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
-    if (!authorized.ok) return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+    if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, authorized.code === 'bridge_unreachable' ? 503 : 401);
   } else {
     const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
     if (!expectedKey || !sameHash(md5(expectedKey), md5(suppliedKey)) || !robokassaPassword(env, 2, true)) {
@@ -1667,11 +1667,26 @@ async function callProductionTestBridge(accessKey, payload) {
       signal: AbortSignal.timeout(15000)
     });
     const data = await response.json().catch(() => ({}));
-    return response.ok && data?.ok === true ? data : { ok: false, error: clean(data?.error, 160) };
+    if (response.ok && data?.ok === true) return data;
+    const code = clean(data?.code, 48) || (response.status === 401 ? 'invalid_access_key' : 'bridge_rejected');
+    return { ok: false, code, status: response.status };
   } catch (error) {
     console.error('Fital Pro Production test bridge request failed:', clean(error?.message, 160));
-    return { ok: false };
+    return { ok: false, code: 'bridge_unreachable' };
   }
+}
+
+function previewBridgeAuthorizationError(result) {
+  if (result?.code === 'bridge_unreachable') {
+    return 'Не удалось связаться с Production-мостом. Проверьте доступность Worker; ключ и пароли не меняйте.';
+  }
+  if (result?.code === 'bridge_secret_missing') {
+    return 'В Production Worker отсутствует секрет ROBOKASSA_TEST_ACCESS_KEY. Тестовые пароли Robokassa здесь ни при чём.';
+  }
+  if (result?.code === 'invalid_access_key') {
+    return 'Production-мост отклонил ключ доступа. Нужен тот же ключ, который сохранён в ROBOKASSA_TEST_ACCESS_KEY; пароли Robokassa не подходят.';
+  }
+  return 'Production-мост отклонил запрос (HTTP ' + Number(result?.status || 0) + '). Секреты не меняйте; требуется диагностика ответа Worker.';
 }
 
 async function productionTestBridge(request, env) {
@@ -1679,8 +1694,9 @@ async function productionTestBridge(request, env) {
   const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
   const authorization = request.headers.get('authorization') || '';
   const suppliedKey = authorization.startsWith('Bearer ') ? clean(authorization.slice(7), 256) : '';
-  if (!expectedKey || !suppliedKey || !sameHash(md5(expectedKey), md5(suppliedKey))) {
-    return json({ error: 'Not found' }, 404);
+  if (!expectedKey) return json({ ok: false, code: 'bridge_secret_missing' }, 503);
+  if (!suppliedKey || !sameHash(md5(expectedKey), md5(suppliedKey))) {
+    return json({ ok: false, code: 'invalid_access_key' }, 401);
   }
   let body;
   try { body = await request.json(); } catch { return json({ error: 'Invalid request' }, 400); }
