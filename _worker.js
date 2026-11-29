@@ -2621,7 +2621,7 @@ export default {
             const returnedRef = getField(callbackFields, 'Shp_ref');
             if (testPassword1 && /^[a-f0-9]{32}$/i.test(returnedRef) &&
                 verifyRobokassaResultSignature(outSum, invId, testPassword1, callbackFields, receivedSignature)) {
-              const previewReturn = new URL('https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/robokassa-test.html');
+              const previewReturn = new URL('https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/');
               previewReturn.searchParams.set('payment', 'success');
               previewReturn.searchParams.set('ref', returnedRef);
               return Response.redirect(previewReturn.toString(), 303);
