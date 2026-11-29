@@ -7,12 +7,12 @@ if (process.env.FITALPRO_PREVIEW_D1_ISOLATED !== 'true') {
 const endpoint = process.env.FITALPRO_WORKER_URL || '';
 if (!endpoint) throw new Error('FITALPRO_WORKER_URL must point to the dedicated PR Preview Worker; Production is never a diagnostic default.');
 const endpointUrl = new URL(endpoint);
-if (
-  endpointUrl.protocol !== 'https:' ||
-  !endpointUrl.hostname.startsWith('fital-pro-redesign-groq-ready-red-waterfall-2af8.') ||
-  !endpointUrl.hostname.endsWith('.workers.dev')
-) {
-  throw new Error('Refusing live diagnostics: only the PR #53 Preview Worker hostname is allowed.');
+const allowedPreviewHosts = new Set([
+  'fital-pro-redesign-groq-ready-red-waterfall-2af8.vladimirdemenin5.workers.dev',
+  'fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev'
+]);
+if (endpointUrl.protocol !== 'https:' || !allowedPreviewHosts.has(endpointUrl.hostname)) {
+  throw new Error('Refusing live diagnostics: only the explicitly allowlisted PR #53 or PR #59 Preview Worker hostname is allowed.');
 }
 
 function postJson(url, body, headers, timeoutMs) {
