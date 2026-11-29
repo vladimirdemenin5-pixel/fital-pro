@@ -855,7 +855,7 @@ const bridgeLiveEnv = {
   ROBOKASSA_IS_TEST: '0',
   ROBOKASSA_PASSWORD2: livePassword2,
   ROBOKASSA_TEST_PASSWORD2: password2,
-  FITALPRO_PREVIEW_BRIDGE_SECRET: bridgeSecret
+  ROBOKASSA_TEST_ACCESS_KEY: bridgeKey
 };
 const liveBridgeFields = { OutSum: '990.00', InvId: '42', Shp_ref: order.client_ref };
 liveBridgeFields.SignatureValue = robokassaResultSignature(
@@ -870,7 +870,7 @@ assert.equal(liveBridgeResponse.status, 200);
 assert.equal(await liveBridgeResponse.text(), 'OK42');
 assert.equal(bridgeLiveDb.payments.size, 1);
 assert.ok(bridgeLiveDb.payments.has('robokassa-42'));
-assert.equal(bridgeCalls, 1, 'live payment callbacks must never be forwarded to Preview');
+assert.equal(callbackBridgeCalls, 1, 'live payment callbacks must never be forwarded to Preview');
 
 console.log('PASS: full test checkout -> signed test notification -> active access -> personal cabinet flow');
 
