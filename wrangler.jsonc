@@ -36,7 +36,14 @@
     "vars": {
       "FITALPRO_PREVIEW_CI": "1",
       "ROBOKASSA_IS_TEST": "1"
-    }
+    },
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "fital-pro-preview-db",
+        "database_id": "54bd4cbb-f267-4c1e-af16-cdc9b24953c1"
+      }
+    ]
   },
   "observability": {
     "enabled": true
