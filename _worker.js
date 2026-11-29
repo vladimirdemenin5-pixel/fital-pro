@@ -1648,6 +1648,69 @@ async function completeTestCheckout(request, env) {
   });
 }
 
+const PREVIEW_ROBOKASSA_CALLBACK_URL = 'https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback';
+
+async function forwardTestRobokassaCallback(request, env) {
+  // Preview handles its own callbacks locally. Only the Production Worker
+  // forwards a callback whose signature verifies with the dedicated test
+  // Password #2; live-payment signatures never enter this path.
+  if (env?.FITALPRO_PREVIEW_CI === '1' || request.method !== 'POST') return null;
+  const password2 = robokassaPassword(env, 2, true);
+  if (!password2) return null;
+
+  const values = await parsePaymentFields(request.clone());
+  const outSum = getField(values, 'OutSum');
+  const invId = getField(values, 'InvId');
+  const signature = getField(values, 'SignatureValue');
+  if (!outSum || !/^[1-9]\\d*$/.test(invId) || !signature ||
+      !verifyRobokassaResultSignature(outSum, invId, password2, values, signature)) {
+    return null;
+  }
+
+  const bridgeSecret = clean(env.FITALPRO_PREVIEW_BRIDGE_SECRET, 256);
+  if (!bridgeSecret) {
+    console.error('Fital Pro test callback bridge is not configured.');
+    return plain('Test callback bridge unavailable', 503);
+  }
+
+  try {
+    const forwarded = await fetch(PREVIEW_ROBOKASSA_CALLBACK_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        authorization: 'Bearer ' + bridgeSecret
+      },
+      body: new URLSearchParams(values).toString(),
+      signal: AbortSignal.timeout(15000)
+    });
+    const resultText = (await forwarded.text()).trim();
+    if (!forwarded.ok || resultText !== 'OK' + Number(invId)) {
+      console.error('Fital Pro Preview callback did not confirm test order:', forwarded.status);
+      return plain('Test callback forwarding failed', 502);
+    }
+    return plain(resultText);
+  } catch (error) {
+    console.error('Fital Pro Preview callback forwarding failed:', clean(error?.message, 160));
+    return plain('Test callback forwarding failed', 502);
+  }
+}
+
+async function receivePreviewRobokassaCallback(request, env) {
+  if (request.method !== 'POST' || env?.FITALPRO_PREVIEW_CI !== '1') {
+    return plain('Not found', 404);
+  }
+  const expectedSecret = clean(env.FITALPRO_PREVIEW_BRIDGE_SECRET, 256);
+  const authorization = request.headers.get('authorization') || '';
+  const suppliedSecret = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+  if (!expectedSecret || !suppliedSecret ||
+      !sameHash(md5(expectedSecret), md5(suppliedSecret))) {
+    return plain('Not found', 404);
+  }
+  // The shared webhook handler still enforces is_test=1, Password #2,
+  // amount and Shp_ref against the order stored in the isolated Preview D1.
+  return await robokassaWebhook(request, env);
+}
+
 async function robokassaWebhook(request, env) {
   if (!env.DB) return plain('Service unavailable', 503);
   await ensurePendingOrdersSchema(env);
@@ -2465,7 +2528,7 @@ export default {
     try {
       const previewDiagnosticPath = ['/api/ai-diagnostic', '/api/ai-data-flow-diagnostic'].includes(url.pathname);
       const previewTestPath = ['/api/checkout-test', '/api/checkout-test/complete'].includes(url.pathname);
-      const previewWebhookPath = ['/webhooks/robokassa', '/'].includes(url.pathname) &&
+      const previewWebhookPath = ['/webhooks/robokassa', '/internal/robokassa-test-callback', '/'].includes(url.pathname) &&
         ['GET', 'POST'].includes(request.method);
       const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method);
       if (env.FITALPRO_PREVIEW_CI === '1' &&
@@ -2544,7 +2607,12 @@ export default {
       if (url.pathname === '/api/checkout-test' && request.method === 'POST') return await testCheckout(request, env);
       if (url.pathname === '/api/checkout-test/complete' && request.method === 'POST') return await completeTestCheckout(request, env);
       if (url.pathname === '/api/checkout' && request.method === 'POST') return await checkout(request, env);
+      if (url.pathname === '/internal/robokassa-test-callback' && request.method === 'POST') {
+        return await receivePreviewRobokassaCallback(request, env);
+      }
       if (url.pathname === '/webhooks/robokassa' && (request.method === 'POST' || request.method === 'GET')) {
+        const forwarded = await forwardTestRobokassaCallback(request, env);
+        if (forwarded) return forwarded;
         return await robokassaWebhook(request, env);
       }
       if (url.pathname === '/api/payment-status' && request.method === 'GET') return await paymentStatus(request, env);
