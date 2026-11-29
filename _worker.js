@@ -1571,6 +1571,9 @@ async function testCheckout(request, env) {
   if (!expectedKey || !suppliedKey || !sameHash(md5(expectedKey), md5(suppliedKey))) {
     return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
   }
+  if (env?.FITALPRO_PREVIEW_CI !== '1') {
+    return json({ error: 'Тестовый checkout доступен только в изолированном Preview.' }, 404);
+  }
   if (!env.ROBOKASSA_MERCHANT_LOGIN || !robokassaPassword(env, 1, true) || !robokassaPassword(env, 2, true)) {
     return json({ error: 'Тестовые реквизиты Robokassa не настроены.' }, 503);
   }
@@ -1582,6 +1585,9 @@ async function completeTestCheckout(request, env) {
   const suppliedKey = clean(request.headers.get('X-Fital-Test-Key'), 256);
   if (!expectedKey || !suppliedKey || !sameHash(md5(expectedKey), md5(suppliedKey))) {
     return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+  }
+  if (env?.FITALPRO_PREVIEW_CI !== '1') {
+    return json({ error: 'Тестовое завершение доступно только в изолированном Preview.' }, 404);
   }
   if (!env.DB) return json({ error: 'База данных не подключена.' }, 503);
   await ensurePendingOrdersSchema(env);
@@ -1657,6 +1663,9 @@ async function robokassaWebhook(request, env) {
   ).bind(invId).first();
   if (!order) return plain('Order not found', 404);
   const testMode = Number(order.is_test) === 1;
+  if (env?.FITALPRO_PREVIEW_CI === '1' && !testMode) {
+    return plain('Preview accepts test orders only', 403);
+  }
   const password2 = robokassaPassword(env, 2, testMode);
   if (!password2) return plain('Service unavailable', 503);
 
@@ -2447,14 +2456,18 @@ export default {
     try {
       const previewDiagnosticPath = ['/api/ai-diagnostic', '/api/ai-data-flow-diagnostic'].includes(url.pathname);
       const previewTestPath = ['/api/checkout-test', '/api/checkout-test/complete'].includes(url.pathname);
+      const previewWebhookPath = ['/webhooks/robokassa', '/'].includes(url.pathname) &&
+        ['GET', 'POST'].includes(request.method);
       const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method);
       if (env.FITALPRO_PREVIEW_CI === '1' &&
-          ((mutatingMethod && !previewDiagnosticPath && !previewTestPath) || url.pathname === '/webhooks/robokassa')) {
-        return json({ error: 'Временный Preview: публичные записи, заказы и платёжные уведомления отключены.' }, 503);
+          mutatingMethod && !previewDiagnosticPath && !previewTestPath && !previewWebhookPath) {
+        return json({ error: 'Временный Preview: публичные записи и заказы отключены.' }, 503);
       }
-      // Robokassa's ResultURL is configured at the shop level. The existing
-      // cabinet points to the Worker root, so recognize signed callback fields
-      // there while leaving ordinary site visits and redirect URLs untouched.
+      // The shop's current technical settings use the Worker root for
+      // ResultURL and buyer redirects. A POST to root is the ResultURL callback.
+      // A GET can be either ResultURL or SuccessURL/FailURL: distinguish them
+      // by the documented Password #2 vs Password #1 signature, so a valid
+      // buyer redirect is served as a page and never mistaken for a webhook.
       if (url.pathname === '/' && (request.method === 'GET' || request.method === 'POST')) {
         let callbackFields = {};
         if (request.method === 'GET') {
@@ -2462,8 +2475,26 @@ export default {
         } else if ((request.headers.get('content-type') || '').toLowerCase().includes('application/x-www-form-urlencoded')) {
           callbackFields = await parsePaymentFields(request.clone());
         }
-        if (getField(callbackFields, 'OutSum') && getField(callbackFields, 'InvId') && getField(callbackFields, 'SignatureValue')) {
-          return await robokassaWebhook(request, env);
+        const outSum = getField(callbackFields, 'OutSum');
+        const invId = Number(getField(callbackFields, 'InvId'));
+        const receivedSignature = getField(callbackFields, 'SignatureValue');
+        if (outSum && Number.isSafeInteger(invId) && invId > 0 && receivedSignature) {
+          if (request.method === 'POST') return await robokassaWebhook(request, env);
+          const order = env.DB
+            ? await env.DB.prepare('SELECT * FROM pending_orders WHERE inv_id=?').bind(invId).first()
+            : null;
+          if (!order) return await robokassaWebhook(request, env);
+          const testMode = Number(order.is_test) === 1;
+          const password2 = robokassaPassword(env, 2, testMode);
+          if (password2 && verifyRobokassaResultSignature(outSum, invId, password2, callbackFields, receivedSignature)) {
+            return await robokassaWebhook(request, env);
+          }
+          const password1 = robokassaPassword(env, 1, testMode);
+          if (!(password1 && verifyRobokassaResultSignature(outSum, invId, password1, callbackFields, receivedSignature))) {
+            return await robokassaWebhook(request, env);
+          }
+          // A valid Password #1 signature is only a browser redirect. It does
+          // not confirm payment; let the normal homepage handle the GET.
         }
       }
       if (url.pathname === '/health' && request.method === 'GET') {
