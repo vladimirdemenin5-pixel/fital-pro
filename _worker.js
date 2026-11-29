@@ -1843,7 +1843,7 @@ async function verifyGitHubActionsOidc(request, env, mode = 'production') {
         ) ||
         (
           claims.ref === 'refs/pull/59/merge' &&
-          claims.workflow_ref === repository + '/.github/workflows/pull-request-checks.yml@refs/pull/59/merge' &&
+          claims.workflow_ref === repository + '/.github/workflows/ci.yml@refs/pull/59/merge' &&
           claims.head_ref === 'fix/robokassa-test-completion-check'
         )
       );
