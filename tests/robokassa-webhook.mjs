@@ -789,6 +789,9 @@ try {
   assert.match((await unavailableBridge.json()).error, /не удалось связаться/i);
   globalThis.fetch = mockedFetch;
 
+  // Ignore the deliberate failed-key diagnostic request above. Count only
+  // Production bridge calls made while processing the signed ResultURL.
+  productionBridgeCalls = 0;
   const bridged = await worker.fetch(bridgeRequest(), productionBridgeEnv);
   assert.equal(bridged.status, 200);
   assert.equal(await bridged.text(), 'OK42');
