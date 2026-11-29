@@ -840,7 +840,8 @@ try {
   assert.equal(buyerReturn.status, 303);
   const previewReturn = new URL(buyerReturn.headers.get('location'));
   assert.equal(previewReturn.hostname, 'fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev');
-  assert.equal(previewReturn.pathname, '/robokassa-test.html');
+  assert.equal(previewReturn.pathname, '/');
+  assert.equal(previewReturn.searchParams.get('payment'), 'success');
   assert.equal(previewReturn.searchParams.get('payment'), 'success');
   assert.equal(previewReturn.searchParams.get('ref'), bridgeClientRef);
 } finally {
