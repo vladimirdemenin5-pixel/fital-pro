@@ -56,7 +56,7 @@ jobs:
             echo "Cloudflare Preview deployment credentials are not configured in GitHub Actions." >&2
             exit 1
           fi
-          npx wrangler preview --name fix-robokassa-test-completion-check --message "Fital Pro PR 59 isolated payment-flow verification" --json | tee "$RUNNER_TEMP/fitalpro-preview-deploy.json"
+          npx wrangler preview --worker-name red-waterfall-2af8 --name fix-robokassa-test-completion-check --message "Fital Pro PR 59 isolated payment-flow verification" --json | tee "$RUNNER_TEMP/fitalpro-preview-deploy.json"
 
       - name: Wait for Preview deployment and verify live health endpoint
         env:
