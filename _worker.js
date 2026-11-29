@@ -2463,11 +2463,10 @@ export default {
           mutatingMethod && !previewDiagnosticPath && !previewTestPath && !previewWebhookPath) {
         return json({ error: 'Временный Preview: публичные записи и заказы отключены.' }, 503);
       }
-      // The shop's current technical settings use the Worker root for
-      // ResultURL and buyer redirects. A POST to root is the ResultURL callback.
-      // A GET can be either ResultURL or SuccessURL/FailURL: distinguish them
-      // by the documented Password #2 vs Password #1 signature, so a valid
-      // buyer redirect is served as a page and never mistaken for a webhook.
+      // The shop may point ResultURL and buyer redirects to the same Worker root.
+      // Robokassa can send either endpoint with GET or POST. Distinguish them by
+      // signature: Password #2 confirms ResultURL; Password #1 is only a browser
+      // redirect and must never mark an order as paid.
       if (url.pathname === '/' && (request.method === 'GET' || request.method === 'POST')) {
         let callbackFields = {};
         if (request.method === 'GET') {
@@ -2479,7 +2478,6 @@ export default {
         const invId = Number(getField(callbackFields, 'InvId'));
         const receivedSignature = getField(callbackFields, 'SignatureValue');
         if (outSum && Number.isSafeInteger(invId) && invId > 0 && receivedSignature) {
-          if (request.method === 'POST') return await robokassaWebhook(request, env);
           const order = env.DB
             ? await env.DB.prepare('SELECT * FROM pending_orders WHERE inv_id=?').bind(invId).first()
             : null;
@@ -2490,11 +2488,28 @@ export default {
             return await robokassaWebhook(request, env);
           }
           const password1 = robokassaPassword(env, 1, testMode);
-          if (!(password1 && verifyRobokassaResultSignature(outSum, invId, password1, callbackFields, receivedSignature))) {
+          if (password1 && verifyRobokassaResultSignature(outSum, invId, password1, callbackFields, receivedSignature)) {
+            if (request.method === 'POST') {
+              const suppliedRef = getField(callbackFields, 'Shp_ref');
+              if (!suppliedRef || suppliedRef !== order.client_ref) {
+                return plain('Order reference mismatch', 400);
+              }
+              // Static assets accept the buyer's return as GET. Preserve a
+              // configured payment=fail marker and add the private order ref
+              // so the homepage can poll paymentStatus. Password #1 itself
+              // never changes payment or subscription state.
+              const redirectUrl = new URL(request.url);
+              redirectUrl.pathname = '/';
+              redirectUrl.searchParams.set('ref', order.client_ref);
+              return Response.redirect(redirectUrl.toString(), 303);
+            }
+            // A valid Password #1 GET is a browser redirect, not a notification.
+            // Let the homepage read ref/Shp_ref and poll paymentStatus.
+          } else {
+            // Invalid or unrecognized signatures are rejected by the ResultURL
+            // handler (Password #2); they cannot activate access.
             return await robokassaWebhook(request, env);
           }
-          // A valid Password #1 signature is only a browser redirect. It does
-          // not confirm payment; let the normal homepage handle the GET.
         }
       }
       if (url.pathname === '/health' && request.method === 'GET') {
