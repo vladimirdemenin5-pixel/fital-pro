@@ -53,10 +53,7 @@ jobs:
             const required = [
               "ROBOKASSA_MERCHANT_LOGIN",
               "ROBOKASSA_PASSWORD1",
-              "ROBOKASSA_PASSWORD2",
-              "ROBOKASSA_TEST_ACCESS_KEY",
-              "ROBOKASSA_TEST_PASSWORD1",
-              "ROBOKASSA_TEST_PASSWORD2"
+              "ROBOKASSA_PASSWORD2"
             ];
             let input = "";
             for await (const chunk of process.stdin) input += chunk;
@@ -66,7 +63,7 @@ jobs:
             if (missing.length) {
               throw new Error("Missing required Cloudflare Worker secrets: " + missing.join(", "));
             }
-            console.log("PASS: all live Robokassa credentials and the three required isolated test-bridge secrets are present; secret values are never printed");
+            console.log("PASS: all required live Robokassa credentials are present; isolated test-bridge secrets remain optional for normal Production deployment; secret values are never printed");
           '
 
       - name: Sync Groq API key to Production Worker
