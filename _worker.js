@@ -1826,19 +1826,27 @@ async function verifyGitHubActionsOidc(request, env, mode = 'production') {
       claims.workflow_ref === productionWorkflowRef &&
       ['push', 'workflow_dispatch'].includes(claims.event_name) &&
       ['repo:' + repository + ':ref:refs/heads/main', 'repo:vladimirdemenin5-pixel@324070911/fital-pro@1354815283:ref:refs/heads/main'].includes(claims.sub);
-    // Preview OIDC is accepted only in the explicitly configured PR 53 Preview.
-    // Production does not define FITALPRO_PREVIEW_CI, so a PR token cannot invoke
-    // the AI-only diagnostic route on the live Worker.
-    const previewWorkflowRef = repository + '/.github/workflows/pull-request-checks.yml@refs/pull/53/merge';
+    // Preview OIDC is restricted to the exact, isolated PR Preview branches.
+    // Production does not define FITALPRO_PREVIEW_CI, so PR tokens cannot invoke
+    // diagnostics on the live Worker.
     const previewWorkflow =
       mode === 'preview' &&
       env?.FITALPRO_PREVIEW_CI === '1' &&
-      claims.ref === 'refs/pull/53/merge' &&
-      claims.workflow_ref === previewWorkflowRef &&
       claims.event_name === 'pull_request' &&
-      claims.head_ref === 'design/tilda-inspired-bold-redesign' &&
       claims.base_ref === 'main' &&
-      ['repo:' + repository + ':pull_request', 'repo:vladimirdemenin5-pixel@324070911/fital-pro@1354815283:pull_request'].includes(claims.sub);
+      ['repo:' + repository + ':pull_request', 'repo:vladimirdemenin5-pixel@324070911/fital-pro@1354815283:pull_request'].includes(claims.sub) &&
+      (
+        (
+          claims.ref === 'refs/pull/53/merge' &&
+          claims.workflow_ref === repository + '/.github/workflows/pull-request-checks.yml@refs/pull/53/merge' &&
+          claims.head_ref === 'design/tilda-inspired-bold-redesign'
+        ) ||
+        (
+          claims.ref === 'refs/pull/59/merge' &&
+          claims.workflow_ref === repository + '/.github/workflows/pull-request-checks.yml@refs/pull/59/merge' &&
+          claims.head_ref === 'fix/robokassa-test-completion-check'
+        )
+      );
     if (header.alg !== 'RS256' || !header.kid ||
         claims.iss !== 'https://token.actions.githubusercontent.com' ||
         claims.aud !== 'fitalpro-ai-data-flow' ||
