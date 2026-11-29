@@ -35,7 +35,8 @@ const plain = (value, status = 200) => new Response(value, {
   headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }
 });
 const clean = (value, max = 500) => String(value ?? '').trim().slice(0, max);
-const md5 = (value) => createHash('md5').update(String(value), 'utf8').digest('hex').toUpperCase();
+// Robokassa examples use the canonical lowercase hexadecimal MD5 representation.
+const md5 = (value) => createHash('md5').update(String(value), 'utf8').digest('hex');
 
 function setRobokassaReceiptParameter(params, receiptJson) {
   // Robokassa expects the URL-encoded JSON as the Receipt value. URLSearchParams
