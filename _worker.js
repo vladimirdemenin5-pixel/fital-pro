@@ -1359,7 +1359,7 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
   if (!(await rateLimit(request, env, testMode ? 'checkout-test' : 'checkout', 5, 3600000))) {
     return json({ error: 'Слишком много попыток. Попробуйте позже.' }, 429);
   }
-  const previewBridge = forceTestMode && env.FITALPRO_PREVIEW_CI === '1';
+  const previewBridge = forceTestMode && env.FITALPRO_PREVIEW_CI === '1' && env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
   const password1 = previewBridge ? '' : robokassaPassword(env, 1, testMode);
   if (!previewBridge && (!env.ROBOKASSA_MERCHANT_LOGIN || !password1 || !robokassaPassword(env, 2, testMode))) {
     return json({ error: 'Приём оплаты ещё не активирован: не настроены секреты Robokassa.' }, 503);
@@ -1569,8 +1569,17 @@ async function testCheckout(request, env) {
   if (!suppliedKey || env?.FITALPRO_PREVIEW_CI !== '1') {
     return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
   }
-  const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
-  if (!authorized.ok) return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+  const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
+  if (bridgeMode) {
+    const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
+    if (!authorized.ok) return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+  } else {
+    const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
+    if (!expectedKey || !sameHash(md5(expectedKey), md5(suppliedKey)) ||
+        !env.ROBOKASSA_MERCHANT_LOGIN || !robokassaPassword(env, 1, true) || !robokassaPassword(env, 2, true)) {
+      return json({ error: 'Тестовый доступ или реквизиты Robokassa не настроены.' }, 404);
+    }
+  }
   return checkout(request, env, true, suppliedKey);
 }
 
@@ -1579,8 +1588,16 @@ async function completeTestCheckout(request, env) {
   if (!suppliedKey || env?.FITALPRO_PREVIEW_CI !== '1') {
     return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
   }
-  const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
-  if (!authorized.ok) return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+  const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
+  if (bridgeMode) {
+    const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
+    if (!authorized.ok) return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+  } else {
+    const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
+    if (!expectedKey || !sameHash(md5(expectedKey), md5(suppliedKey)) || !robokassaPassword(env, 2, true)) {
+      return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+    }
+  }
   if (!env.DB) return json({ error: 'База данных не подключена.' }, 503);
   await ensurePendingOrdersSchema(env);
 
@@ -1600,23 +1617,34 @@ async function completeTestCheckout(request, env) {
   if (!['pending', 'paid'].includes(order.status)) {
     return json({ error: 'Заказ не находится в состоянии ожидания тестового подтверждения.' }, 409);
   }
-  const signedResult = await callProductionTestBridge(suppliedKey, {
-    action: 'sign_result', inv_id: Number(order.inv_id), client_ref: order.client_ref,
-    plan: order.plan, amount: String(order.amount)
-  });
-  if (!signedResult.ok || !signedResult.signature) {
-    return json({ error: 'Production не смог подписать внутреннее тестовое уведомление.' }, 503);
+  let callbackSignature;
+  if (bridgeMode) {
+    const signedResult = await callProductionTestBridge(suppliedKey, {
+      action: 'sign_result', inv_id: Number(order.inv_id), client_ref: order.client_ref,
+      plan: order.plan, amount: String(order.amount)
+    });
+    if (!signedResult.ok || !signedResult.signature) {
+      return json({ error: 'Production не смог подписать внутреннее тестовое уведомление.' }, 503);
+    }
+    callbackSignature = signedResult.signature;
+  } else {
+    callbackSignature = robokassaResultSignature(
+      String(order.amount), String(order.inv_id), robokassaPassword(env, 2, true),
+      { OutSum: String(order.amount), InvId: String(order.inv_id), Shp_ref: order.client_ref }
+    );
   }
   const callbackFields = {
     OutSum: String(order.amount), InvId: String(order.inv_id),
-    Shp_ref: order.client_ref, SignatureValue: signedResult.signature
+    Shp_ref: order.client_ref, SignatureValue: callbackSignature
   };
   const callback = new Request(new URL('/webhooks/robokassa', request.url), {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(callbackFields).toString()
   });
-  const result = await robokassaWebhook(callback, env, { signatureVerifiedByProduction: true });
+  const result = bridgeMode
+    ? await robokassaWebhook(callback, env, { signatureVerifiedByProduction: true })
+    : await robokassaWebhook(callback, env);
   const resultText = await result.text();
   if (!result.ok || resultText !== 'OK' + order.inv_id) {
     console.error('Fital Pro internal test callback failed:', result.status, clean(resultText, 160));
@@ -2644,7 +2672,7 @@ export default {
           payments: !!(env.ROBOKASSA_MERCHANT_LOGIN && robokassaPassword(env, 1) && robokassaPassword(env, 2)),
           preview_payment_config: env.FITALPRO_PREVIEW_CI === '1' ? {
             mode: env.ROBOKASSA_IS_TEST === '1' ? 'test' : 'not-test',
-            credentials_via_production_bridge: true,
+            credentials_via_production_bridge: env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1',
             test_access_key_required_from_operator: true
           } : undefined
         });
