@@ -1706,12 +1706,15 @@ async function receivePreviewRobokassaCallback(request, env) {
       !sameHash(md5(expectedSecret), md5(suppliedSecret))) {
     return plain('Not found', 404);
   }
-  // The shared webhook handler still enforces is_test=1, Password #2,
-  // amount and Shp_ref against the order stored in the isolated Preview D1.
-  return await robokassaWebhook(request, env);
+  // Production has already verified the original Robokassa ResultURL signature
+  // with test Password #2 before forwarding. Preview authenticates this bridge
+  // request, then independently verifies order existence, is_test=1, amount,
+  // Shp_ref and performs the transactional D1 activation. Preview therefore
+  // does not need a duplicate copy of the Robokassa Password #2.
+  return await robokassaWebhook(request, env, { signatureVerifiedByProduction: true });
 }
 
-async function robokassaWebhook(request, env) {
+async function robokassaWebhook(request, env, options = {}) {
   if (!env.DB) return plain('Service unavailable', 503);
   await ensurePendingOrdersSchema(env);
   const values = await parsePaymentFields(request);
@@ -1730,11 +1733,14 @@ async function robokassaWebhook(request, env) {
   if (env?.FITALPRO_PREVIEW_CI === '1' && !testMode) {
     return plain('Preview accepts test orders only', 403);
   }
-  const password2 = robokassaPassword(env, 2, testMode);
-  if (!password2) return plain('Service unavailable', 503);
-
-  if (!verifyRobokassaResultSignature(outSum, invId, password2, values, receivedSignature)) {
-    return plain('Invalid signature', 403);
+  if (!options.signatureVerifiedByProduction) {
+    const password2 = robokassaPassword(env, 2, testMode);
+    if (!password2) return plain('Service unavailable', 503);
+    if (!verifyRobokassaResultSignature(outSum, invId, password2, values, receivedSignature)) {
+      return plain('Invalid signature', 403);
+    }
+  } else if (env?.FITALPRO_PREVIEW_CI !== '1' || !testMode) {
+    return plain('Trusted bridge accepts Preview test orders only', 403);
   }
 
   const suppliedRef = getField(values, 'Shp_ref');
