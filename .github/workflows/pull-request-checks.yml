@@ -62,6 +62,37 @@ jobs:
           console.log('PASS: Production remains on fital-pro-db; Preview and migrations target isolated fital-pro-preview-db.');
           NODE
 
+  pr59-preview-payment-flow:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 59 && github.event.pull_request.head.ref == 'fix/robokassa-test-completion-check' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [test, d1-preview-isolation]
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out PR source
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Wait for this branch Preview and verify its live health endpoint
+        env:
+          FITALPRO_WORKER_URL: https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev
+        run: |
+          set -euo pipefail
+          health="$(curl --fail --silent --show-error --retry 20 --retry-delay 5 --retry-all-errors --max-time 25 "$FITALPRO_WORKER_URL/health")"
+          printf '%s' "$health" | node --input-type=module -e 'let s=""; for await (const c of process.stdin) s+=c; const d=JSON.parse(s); if (d.ok!==true || d.ai!==true || d.db!==true || d.payments!==true) throw new Error("PR 59 Preview is not ready: "+JSON.stringify({ok:d.ok,ai:d.ai,db:d.db,payments:d.payments})); console.log("PASS: live PR 59 Preview Worker, AI binding, isolated D1 schema, and test Robokassa credentials are present.");'
+
+      - name: Verify real AI generation, Preview D1 writes, signed webhook handler, and member access
+        env:
+          FITALPRO_WORKER_URL: https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev
+          FITALPRO_PREVIEW_D1_ISOLATED: 'true'
+        run: node scripts/live-ai-plans.mjs
+
   cloudflare-preview:
     permissions:
       contents: read
