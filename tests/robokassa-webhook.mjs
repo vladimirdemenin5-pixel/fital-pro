@@ -498,6 +498,75 @@ assert.equal(await rootCallbackResponse.text(), 'OK' + invId,
 // A browser redirect may also use POST and share the same root URL.
 // Password #1 must produce a safe GET redirect, never payment activation.
 const redirectDb = new MockD1();
+
+// The configured ResultURL can use GET. Password #2 must still activate access.
+const getResultRef = 'f'.repeat(32);
+redirectDb.orders.set(78, {
+  ...order,
+  inv_id: 78,
+  client_ref: getResultRef,
+  status: 'pending',
+  is_test: 1
+});
+const getResultFields = {
+  OutSum: '990.00',
+  InvId: '78',
+  Shp_ref: getResultRef
+};
+getResultFields.SignatureValue = robokassaResultSignature(
+  getResultFields.OutSum,
+  getResultFields.InvId,
+  flowEnv.ROBOKASSA_TEST_PASSWORD2,
+  getResultFields
+);
+const getResultUrl = new URL('https://fitalpro.test/');
+for (const [key, value] of Object.entries(getResultFields)) getResultUrl.searchParams.set(key, value);
+const getResultResponse = await worker.fetch(new Request(getResultUrl, { method: 'GET' }), {
+  DB: redirectDb,
+  FITALPRO_PREVIEW_CI: '1',
+  ROBOKASSA_TEST_PASSWORD1: flowEnv.ROBOKASSA_TEST_PASSWORD1,
+  ROBOKASSA_TEST_PASSWORD2: flowEnv.ROBOKASSA_TEST_PASSWORD2
+});
+assert.equal(getResultResponse.status, 200);
+assert.equal(await getResultResponse.text(), 'OK78');
+assert.equal(redirectDb.orders.get(78).status, 'paid',
+  'GET ResultURL signed with Password #2 must activate the test order');
+
+// A GET buyer return signed with Password #1 only serves the homepage.
+const getBuyerRef = 'a'.repeat(32);
+redirectDb.orders.set(79, {
+  ...order,
+  inv_id: 79,
+  client_ref: getBuyerRef,
+  status: 'pending',
+  is_test: 1
+});
+const getBuyerFields = {
+  OutSum: '990.00',
+  InvId: '79',
+  Shp_ref: getBuyerRef
+};
+getBuyerFields.SignatureValue = robokassaResultSignature(
+  getBuyerFields.OutSum,
+  getBuyerFields.InvId,
+  flowEnv.ROBOKASSA_TEST_PASSWORD1,
+  getBuyerFields
+);
+const getBuyerUrl = new URL('https://fitalpro.test/');
+for (const [key, value] of Object.entries(getBuyerFields)) getBuyerUrl.searchParams.set(key, value);
+const getBuyerResponse = await worker.fetch(new Request(getBuyerUrl, { method: 'GET' }), {
+  DB: redirectDb,
+  FITALPRO_PREVIEW_CI: '1',
+  ROBOKASSA_TEST_PASSWORD1: flowEnv.ROBOKASSA_TEST_PASSWORD1,
+  ROBOKASSA_TEST_PASSWORD2: flowEnv.ROBOKASSA_TEST_PASSWORD2,
+  ASSETS: { fetch: async () => new Response('homepage') }
+});
+assert.equal(getBuyerResponse.status, 200);
+assert.equal(await getBuyerResponse.text(), 'homepage');
+assert.equal(redirectDb.orders.get(79).status, 'pending',
+  'GET SuccessURL signed with Password #1 must not mark the order paid');
+
+// A browser redirect may also use POST and share the same root URL.
 const redirectRef = 'd'.repeat(32);
 redirectDb.orders.set(77, {
   ...order,
