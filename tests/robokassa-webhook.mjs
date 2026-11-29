@@ -708,30 +708,27 @@ assert.equal(liveCompletion.status, 404, 'test completion must reject a producti
 assert.equal(liveCompletionDb.orders.get(88).status, 'pending');
 assert.equal(liveCompletionDb.payments.size, 0, 'test route must not create a payment for production orders');
 
-// Production ResultURL bridge: a valid test Password #2 callback is routed
-// only to the authenticated Preview endpoint, where the isolated Preview D1
-// owns the order. Production D1 must remain untouched.
-const bridgeSecret = 'shared-preview-bridge-test-secret';
+// Production ResultURL bridge: the existing test access key authenticates
+// the Production signer and the callback relay. Robokassa passwords remain in
+// Production; Preview owns the order and all subscription writes.
+const bridgeKey = 'existing-production-test-access-key';
 const previewBridgeDb = new MockD1();
 previewBridgeDb.orders.set(42, { ...order, inv_id: 42, is_test: 1, status: 'pending' });
 const previewBridgeEnv = {
   DB: previewBridgeDb,
   FITALPRO_PREVIEW_CI: '1',
-  FITALPRO_PREVIEW_BRIDGE_SECRET: bridgeSecret,
-  ROBOKASSA_TEST_PASSWORD2: password2
+  FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE: '1'
 };
 const productionBridgeDb = new MockD1();
 const productionBridgeEnv = {
   DB: productionBridgeDb,
   ROBOKASSA_IS_TEST: '0',
-  ROBOKASSA_TEST_PASSWORD2: password2,
-  FITALPRO_PREVIEW_BRIDGE_SECRET: bridgeSecret
+  ROBOKASSA_TEST_ACCESS_KEY: bridgeKey,
+  ROBOKASSA_MERCHANT_LOGIN: 'fitalpro-test',
+  ROBOKASSA_TEST_PASSWORD1: 'bridge-password-1',
+  ROBOKASSA_TEST_PASSWORD2: password2
 };
-const bridgeFields = {
-  OutSum: '990.00',
-  InvId: '42',
-  Shp_ref: order.client_ref
-};
+const bridgeFields = { OutSum: '990.00', InvId: '42', Shp_ref: order.client_ref };
 bridgeFields.SignatureValue = robokassaResultSignature(
   bridgeFields.OutSum, bridgeFields.InvId, password2, bridgeFields
 );
@@ -741,18 +738,26 @@ const bridgeRequest = () => new Request('https://fitalpro.test/webhooks/robokass
   body: new URLSearchParams(bridgeFields)
 });
 const originalFetch = globalThis.fetch;
-let bridgeCalls = 0;
+let callbackBridgeCalls = 0;
+let productionBridgeCalls = 0;
 globalThis.fetch = async (input, init) => {
-  bridgeCalls++;
-  assert.equal(String(input), 'https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback',
-    'bridge destination must be the fixed PR #59 Preview endpoint');
-  return worker.fetch(new Request(input, init), previewBridgeEnv);
+  const target = String(input);
+  if (target === 'https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback') {
+    callbackBridgeCalls++;
+    return worker.fetch(new Request(input, init), previewBridgeEnv);
+  }
+  if (target === 'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge') {
+    productionBridgeCalls++;
+    return worker.fetch(new Request(input, init), productionBridgeEnv);
+  }
+  throw new Error('Unexpected test bridge destination: ' + target);
 };
 try {
   const bridged = await worker.fetch(bridgeRequest(), productionBridgeEnv);
   assert.equal(bridged.status, 200);
   assert.equal(await bridged.text(), 'OK42');
-  assert.equal(bridgeCalls, 1);
+  assert.equal(callbackBridgeCalls, 1);
+  assert.equal(productionBridgeCalls, 1, 'Preview must authenticate the forwarded callback with Production');
   assert.equal(previewBridgeDb.orders.get(42).status, 'paid');
   assert.equal(previewBridgeDb.payments.size, 1);
   assert.equal(previewBridgeDb.subscriptions.size, 1);
@@ -762,17 +767,16 @@ try {
     'test payment data must never be written to Production D1');
   assert.equal(productionBridgeDb.subscriptions.size, 0);
 
-  const unauthorizedFields = { ...bridgeFields };
   const unauthorizedResponse = await worker.fetch(new Request(
     'https://fitalpro.test/internal/robokassa-test-callback',
     {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams(unauthorizedFields)
+      body: new URLSearchParams(bridgeFields)
     }
   ), previewBridgeEnv);
   assert.equal(unauthorizedResponse.status, 404,
-    'Preview bridge must reject requests without the shared secret');
+    'Preview bridge must reject requests without the Production test access key');
 
   const previewLiveOrderDb = new MockD1();
   previewLiveOrderDb.orders.set(42, { ...order, inv_id: 42, is_test: 0, status: 'pending' });
@@ -782,7 +786,7 @@ try {
       method: 'POST',
       headers: {
         'content-type': 'application/x-www-form-urlencoded',
-        authorization: 'Bearer ' + bridgeSecret
+        authorization: 'Bearer ' + bridgeKey
       },
       body: new URLSearchParams(bridgeFields)
     }
@@ -799,13 +803,45 @@ try {
   }), productionBridgeEnv);
   assert.equal(invalidResponse.status, 404,
     'an invalid test signature must not be forwarded or accepted');
-  assert.equal(bridgeCalls, 1, 'invalid signatures must not trigger a Preview request');
+  assert.equal(callbackBridgeCalls, 1, 'invalid signatures must not trigger a Preview request');
 
-  const missingSecretEnv = { ...productionBridgeEnv, FITALPRO_PREVIEW_BRIDGE_SECRET: '' };
-  const missingSecretResponse = await worker.fetch(bridgeRequest(), missingSecretEnv);
-  assert.equal(missingSecretResponse.status, 503,
-    'valid test callbacks must fail closed if the bridge is not configured');
+  const missingKeyEnv = { ...productionBridgeEnv, ROBOKASSA_TEST_ACCESS_KEY: '' };
+  const missingKeyResponse = await worker.fetch(bridgeRequest(), missingKeyEnv);
+  assert.equal(missingKeyResponse.status, 503,
+    'valid test callbacks must fail closed if the bridge access key is not configured');
   assert.equal(productionBridgeDb.payments.size, 0);
+
+  const signerResponse = await worker.fetch(new Request(
+    'https://fitalpro.test/internal/robokassa-test-bridge',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bridgeKey },
+      body: JSON.stringify({ action: 'sign_checkout', inv_id: 42, client_ref: order.client_ref, plan: 'Питание' })
+    }
+  ), productionBridgeEnv);
+  assert.equal(signerResponse.status, 200);
+  const signerPayload = await signerResponse.json();
+  const signedUrl = new URL(signerPayload.confirmation_url);
+  assert.equal(signedUrl.searchParams.get('IsTest'), '1');
+  assert.equal(signedUrl.searchParams.get('MerchantLogin'), 'fitalpro-test');
+  assert.equal(signedUrl.searchParams.get('OutSum'), '990.00');
+  assert.equal(signedUrl.searchParams.get('Shp_ref'), order.client_ref);
+
+  const buyerReturnFields = {
+    OutSum: '990.00', InvId: '42', Shp_ref: order.client_ref
+  };
+  buyerReturnFields.SignatureValue = robokassaResultSignature(
+    buyerReturnFields.OutSum, buyerReturnFields.InvId, 'bridge-password-1', buyerReturnFields
+  );
+  const buyerReturnUrl = new URL('https://fitalpro.test/');
+  for (const [key, value] of Object.entries(buyerReturnFields)) buyerReturnUrl.searchParams.set(key, value);
+  const buyerReturn = await worker.fetch(new Request(buyerReturnUrl, { method: 'GET' }), productionBridgeEnv);
+  assert.equal(buyerReturn.status, 303);
+  const previewReturn = new URL(buyerReturn.headers.get('location'));
+  assert.equal(previewReturn.hostname, 'fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev');
+  assert.equal(previewReturn.pathname, '/robokassa-test.html');
+  assert.equal(previewReturn.searchParams.get('payment'), 'success');
+  assert.equal(previewReturn.searchParams.get('ref'), order.client_ref);
 } finally {
   globalThis.fetch = originalFetch;
 }
