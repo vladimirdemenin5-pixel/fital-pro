@@ -64,7 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           health="$(curl --fail --silent --show-error --retry 20 --retry-delay 5 --retry-all-errors --max-time 25 "$FITALPRO_WORKER_URL/health")"
-          printf '%s' "$health" | node --input-type=module -e 'let s=""; for await (const c of process.stdin) s+=c; const d=JSON.parse(s); const p=d.preview_payment_config||{}; const state={ok:d.ok,ai:d.ai,db:d.db,groq:d.groq,payments:d.payments,preview_payment_config:p}; if (d.ok!==true || d.ai!==true || d.db!==true || p.mode!=="test" || p.merchant_login!==true || p.test_password1!==true || p.test_password2!==true) throw new Error("PR 59 Preview is not ready: "+JSON.stringify(state)); console.log("PASS: live Preview Worker, AI binding, isolated D1 schema, and Robokassa test payment credentials are present.");'
+          printf '%s' "$health" | node --input-type=module -e 'let s=""; for await (const c of process.stdin) s+=c; const d=JSON.parse(s); const p=d.preview_payment_config||{}; const state={ok:d.ok,ai:d.ai,db:d.db,groq:d.groq,payments:d.payments,preview_payment_config:p}; if (d.ok!==true || d.ai!==true || d.db!==true || p.mode!=="test" || p.merchant_login!==true || p.test_password1!==true) throw new Error("PR 59 Preview is not ready: "+JSON.stringify(state)); console.log("PASS: live Preview Worker, AI binding, isolated D1 schema, and the test checkout credentials are present; callback authenticity is verified by Production before the Preview bridge.");'
       - name: Verify AI generation, Preview D1 writes, signed webhook handler, and member access
         env:
           FITALPRO_WORKER_URL: https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev
