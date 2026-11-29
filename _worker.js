@@ -2613,10 +2613,10 @@ export default {
         const invId = Number(getField(callbackFields, 'InvId'));
         const receivedSignature = getField(callbackFields, 'SignatureValue');
         if (outSum && Number.isSafeInteger(invId) && invId > 0 && receivedSignature) {
-          const order = env.DB
-            ? await env.DB.prepare('SELECT * FROM pending_orders WHERE inv_id=?').bind(invId).first()
-            : null;
-          if (!order && request.method === 'GET') {
+          // A test checkout belongs to Preview D1. Validate its Password #1
+          // browser return before looking up InvId in Production, because the
+          // two isolated databases can independently allocate the same number.
+          if (request.method === 'GET') {
             const testPassword1 = robokassaPassword(env, 1, true);
             const returnedRef = getField(callbackFields, 'Shp_ref');
             if (testPassword1 && /^[a-f0-9]{32}$/i.test(returnedRef) &&
@@ -2627,6 +2627,9 @@ export default {
               return Response.redirect(previewReturn.toString(), 303);
             }
           }
+          const order = env.DB
+            ? await env.DB.prepare('SELECT * FROM pending_orders WHERE inv_id=?').bind(invId).first()
+            : null;
           if (!order) return await robokassaWebhook(request, env);
           const testMode = Number(order.is_test) === 1;
           const password2 = robokassaPassword(env, 2, testMode);
