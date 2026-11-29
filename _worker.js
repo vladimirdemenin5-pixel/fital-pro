@@ -2616,7 +2616,7 @@ export default {
           // A test checkout belongs to Preview D1. Validate its Password #1
           // browser return before looking up InvId in Production, because the
           // two isolated databases can independently allocate the same number.
-          if (request.method === 'GET' && env?.FITALPRO_PREVIEW_CI !== '1') {
+          if (env?.FITALPRO_PREVIEW_CI !== '1') {
             const testPassword1 = robokassaPassword(env, 1, true);
             const returnedRef = getField(callbackFields, 'Shp_ref');
             if (testPassword1 && /^[a-f0-9]{32}$/i.test(returnedRef) &&
