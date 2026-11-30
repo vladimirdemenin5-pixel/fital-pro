@@ -829,11 +829,16 @@ try {
   const unavailableBridge = await worker.fetch(checkoutAuthRequest(), previewBridgeEnv);
   assert.equal(unavailableBridge.status, 503);
   assert.match((await unavailableBridge.json()).error, /не удалось связаться/i);
-  globalThis.fetch = async () => new Response('Cloudflare route not found', { status: 404 });
+  globalThis.fetch = async () => new Response('Cloudflare route not found', {
+    status: 404, headers: { 'content-type': 'text/html; charset=utf-8' }
+  });
   const missingRouteBridge = await worker.fetch(checkoutAuthRequest(), previewBridgeEnv);
   assert.equal(missingRouteBridge.status, 503);
-  assert.match((await missingRouteBridge.json()).error, /Cloudflare route not found/i,
-    'Preview must expose the actual non-JSON response body from the Production bridge');
+  const missingRoutePayload = await missingRouteBridge.json();
+  assert.match(missingRoutePayload.error, /не ответ Worker в JSON.*HTTP 404/i,
+    'Preview must identify a non-JSON edge 404 without exposing its body');
+  assert.doesNotMatch(missingRoutePayload.error, /Cloudflare route not found/i,
+    'untrusted edge response bodies must not be exposed to the browser');
   globalThis.fetch = mockedFetch;
 
   // Ignore the deliberate failed-key diagnostic request above. Count only
