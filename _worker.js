@@ -1710,7 +1710,7 @@ function previewBridgeAuthorizationError(result) {
     return 'Production Worker не видит ROBOKASSA_TEST_ACCESS_KEY. Секреты не меняйте; требуется проверка привязки секрета к активной версии.';
   }
   if (result?.code === 'invalid_access_key') {
-    return 'Production-мост отклонил тестовый ключ (HTTP 401). Пароли Robokassa не подходят; секреты не меняйте.';
+    return 'Production-мост отклонил ключ тестирования (HTTP 401). Пароли Robokassa не подходят; секреты не меняйте.';
   }
   return 'Production-мост отклонил запрос (HTTP ' + Number(result?.status || 0) + ', код: ' + clean(result?.code, 48) + '). Секреты не меняйте; требуется диагностика ответа Worker.';
 }
