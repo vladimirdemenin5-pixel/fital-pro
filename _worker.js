@@ -2623,9 +2623,12 @@ export default {
       const previewTestPath = ['/api/checkout-test', '/api/checkout-test/complete'].includes(url.pathname);
       const previewWebhookPath = ['/webhooks/robokassa', '/internal/robokassa-test-callback', '/'].includes(url.pathname) &&
         ['GET', 'POST'].includes(request.method);
+      const canonicalProductionBridgePath = url.pathname === '/internal/robokassa-test-bridge' &&
+        request.method === 'POST' && isProductionWorkerRequest(request);
       const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method);
       if (env.FITALPRO_PREVIEW_CI === '1' &&
-          mutatingMethod && !previewDiagnosticPath && !previewTestPath && !previewWebhookPath) {
+          mutatingMethod && !previewDiagnosticPath && !previewTestPath && !previewWebhookPath &&
+          !canonicalProductionBridgePath) {
         return json({ error: 'Временный Preview: публичные записи и заказы отключены.' }, 503);
       }
       // The shop may point ResultURL and buyer redirects to the same Worker root.
