@@ -1587,7 +1587,7 @@ async function testCheckout(request, env) {
   const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
   if (bridgeMode) {
     const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
-    if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, ['bridge_unreachable', 'bridge_secret_missing'].includes(authorized.code) ? 503 : 401);
+    if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production', 'bridge_wrong_method', 'bridge_rejected'].includes(authorized.code) ? 503 : 401);
   } else {
     const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
     if (!expectedKey || !sameHash(md5(expectedKey), md5(suppliedKey)) ||
@@ -1606,7 +1606,7 @@ async function completeTestCheckout(request, env) {
   const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
   if (bridgeMode) {
     const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
-    if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, ['bridge_unreachable', 'bridge_secret_missing'].includes(authorized.code) ? 503 : 401);
+    if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production', 'bridge_wrong_method', 'bridge_rejected'].includes(authorized.code) ? 503 : 401);
   } else {
     const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
     if (!expectedKey || !sameHash(md5(expectedKey), md5(suppliedKey)) || !robokassaPassword(env, 2, true)) {
