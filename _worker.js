@@ -1700,13 +1700,19 @@ function previewBridgeAuthorizationError(result) {
   if (result?.code === 'bridge_unreachable') {
     return 'Не удалось связаться с Production-мостом. Проверьте доступность Worker; ключ и пароли не меняйте.';
   }
+  if (result?.code === 'bridge_not_production') {
+    return 'Production-мост доступен, но Worker отклонил его как нерабочий режим: ROBOKASSA_IS_TEST не равно 0. Нужна проверка активной конфигурации Worker; секреты не меняйте.';
+  }
+  if (result?.code === 'bridge_wrong_method') {
+    return 'Production-мост получил неверный HTTP-метод. Это ошибка маршрутизации Worker; секреты не меняйте.';
+  }
   if (result?.code === 'bridge_secret_missing') {
-    return 'В Production Worker отсутствует секрет ROBOKASSA_TEST_ACCESS_KEY. Тестовые пароли Robokassa здесь ни при чём.';
+    return 'Production Worker не видит ROBOKASSA_TEST_ACCESS_KEY. Секреты не меняйте; требуется проверка привязки секрета к активной версии.';
   }
   if (result?.code === 'invalid_access_key') {
-    return 'Production-мост отклонил ключ доступа. Нужен тот же ключ, который сохранён в ROBOKASSA_TEST_ACCESS_KEY; пароли Robokassa не подходят.';
+    return 'Production-мост отклонил тестовый ключ (HTTP 401). Пароли Robokassa не подходят; секреты не меняйте.';
   }
-  return 'Production-мост отклонил запрос (HTTP ' + Number(result?.status || 0) + '). Секреты не меняйте; требуется диагностика ответа Worker.';
+  return 'Production-мост отклонил запрос (HTTP ' + Number(result?.status || 0) + ', код: ' + clean(result?.code, 48) + '). Секреты не меняйте; требуется диагностика ответа Worker.';
 }
 
 async function productionTestBridge(request, env) {
