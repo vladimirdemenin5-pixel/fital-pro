@@ -409,14 +409,17 @@ async function loadAccount() {
   }
 }
 
-async function checkPayment(reference) {
-  if (!reference) return;
+async function checkPayment(reference, invoiceId) {
+  if (!reference && !invoiceId) return;
   $('#planPreview').classList.add('is-hidden');
   $('#account').classList.add('is-hidden');
   showToast('Проверяем подтверждение оплаты…');
   for (let attempt = 0; attempt < 20; attempt++) {
     try {
-      const result = await api('/api/payment-status?ref=' + encodeURIComponent(reference), { method: 'GET' });
+      const statusQuery = reference
+        ? 'ref=' + encodeURIComponent(reference)
+        : 'id=' + encodeURIComponent(invoiceId);
+      const result = await api('/api/payment-status?' + statusQuery, { method: 'GET' });
       if (result.status === 'active' && result.access_token) {
         localStorage.setItem(TOKEN_KEY, result.access_token);
         localStorage.removeItem(REF_KEY);
@@ -530,10 +533,11 @@ $('#chatForm').addEventListener('submit', async function (event) {
     return;
   }
   const ref = params.get('ref') || params.get('Shp_ref') || localStorage.getItem(REF_KEY);
+  const invoiceId = params.get('payment') === 'success' ? params.get('id') : null;
   // Robokassa may return to the configured SuccessURL without query parameters.
   // The pending reference is already stored locally before redirecting to checkout.
-  if (ref) {
-    await checkPayment(ref);
+  if (ref || invoiceId) {
+    await checkPayment(ref, invoiceId);
     return;
   }
   await loadAccount();
