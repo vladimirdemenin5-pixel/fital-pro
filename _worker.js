@@ -1416,7 +1416,7 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
 
   const clientRef = crypto.randomUUID().replaceAll('-', '');
   const now = new Date().toISOString();
-  const checkoutAmount = product.amount;
+  const checkoutAmount = testMode ? '10.00' : product.amount;
   const order = await env.DB.prepare(
     'INSERT INTO pending_orders (client_ref,plan,amount,customer_contact,profile_json,plan_json,status,created_at,updated_at,pd_consent_at,pd_policy_version,offer_accepted_at,offer_version,is_test) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING inv_id'
   ).bind(clientRef, planKey, checkoutAmount, contact, JSON.stringify(profile), JSON.stringify(plan), 'pending', now, now, now, '2026-11-23', now, '2026-11-21', testMode ? 1 : 0).first();
@@ -1781,14 +1781,14 @@ async function productionTestBridge(request, env) {
     return json({ error: 'Invalid test order details' }, 400);
   }
   if (action === 'sign_result') {
-    if (amount !== product.amount) return json({ error: 'Test amount mismatch' }, 400);
+    if (amount !== '10.00' && amount !== product.amount) return json({ error: 'Test amount mismatch' }, 400);
     const password2 = robokassaPassword(env, 2, true);
     if (!password2) return json({ error: 'Test Password #2 is not configured in Production' }, 503);
     const fields = { OutSum: amount, InvId: String(invId) };
     return json({ ok: true, signature: robokassaResultSignature(fields.OutSum, fields.InvId, password2, fields) });
   }
   if (action !== 'sign_checkout') return json({ error: 'Unsupported bridge action' }, 400);
-  if (amount !== product.amount) return json({ error: 'Test amount mismatch' }, 400);
+  if (amount !== '10.00') return json({ error: 'Test amount mismatch' }, 400);
   const merchant = clean(env.ROBOKASSA_MERCHANT_LOGIN, 120);
   const password1 = robokassaPassword(env, 1, true);
   if (!merchant || !password1) return json({ error: 'Test checkout credentials are not configured in Production' }, 503);
