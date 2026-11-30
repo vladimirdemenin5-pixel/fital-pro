@@ -400,7 +400,7 @@ const flowEnv = {
   AI: makeCheckoutAi(),
   FITALPRO_PREVIEW_CI: '1',
   ROBOKASSA_IS_TEST: '0',
-  ROBOKASSA_MERCHANT_LOGIN: 'fitalpro-test',
+  ROBOKASSA_MERCHANT_LOGIN: 'fitalpro',
   ROBOKASSA_TEST_PASSWORD1: 'flow-test-password-1',
   ROBOKASSA_TEST_PASSWORD2: 'flow-test-password-2',
   ROBOKASSA_TEST_ACCESS_KEY: 'flow-test-access-key'
