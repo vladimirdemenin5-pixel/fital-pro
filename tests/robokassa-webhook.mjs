@@ -782,6 +782,10 @@ try {
   assert.equal(bridgeCheck.status, 200);
   const bridgeCheckPayload = await bridgeCheck.json();
   assert.equal(bridgeCheckPayload.ok, true);
+  assert.equal(bridgeCheckPayload.checkout_signing, true,
+    'preflight must prove Production can sign a Robokassa test checkout');
+  assert.equal(bridgeCheckPayload.result_signing, true,
+    'preflight must prove Production can sign a Robokassa ResultURL');
   assert.equal(bridgeCheckPayload.payment_created, false);
   assert.equal(bridgeCheckPayload.ai_called, false);
   assert.equal(bridgeCheckPayload.d1_written, false);
