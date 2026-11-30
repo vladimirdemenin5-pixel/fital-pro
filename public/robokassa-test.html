@@ -164,7 +164,7 @@
           body: JSON.stringify({ plan: value('plan'), contact: value('contact'), profile, pd_consent: true, offer_accepted: true })
         });
         const data = await response.json();
-        if (!response.ok || !data.confirmation_url) throw new Error(data.error || 'Не удалось создать тестовый заказ.');
+        if (!response.ok || !data.confirmation_url) throw new Error(data.error || ('Ошибка создания заказа (HTTP ' + response.status + ').'));
         if (!data.client_ref || !data.confirmation_url) throw new Error('Сервер не вернул данные тестового заказа.');
         activeClientRef = data.client_ref;
         confirmationUrl = data.confirmation_url;

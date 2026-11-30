@@ -723,6 +723,7 @@ const productionBridgeDb = new MockD1();
 const productionBridgeEnv = {
   DB: productionBridgeDb,
   ROBOKASSA_IS_TEST: '0',
+  FITALPRO_PREVIEW_CI: '1', // A leaked Preview flag must not disable canonical Production bridge routes.
   ROBOKASSA_TEST_ACCESS_KEY: bridgeKey,
   ROBOKASSA_MERCHANT_LOGIN: 'fitalpro-test',
   ROBOKASSA_TEST_PASSWORD1: 'bridge-password-1',
@@ -732,7 +733,7 @@ const bridgeFields = { OutSum: '990.00', InvId: '42', Shp_ref: order.client_ref 
 bridgeFields.SignatureValue = robokassaResultSignature(
   bridgeFields.OutSum, bridgeFields.InvId, password2, bridgeFields
 );
-const bridgeRequest = () => new Request('https://fitalpro.test/webhooks/robokassa', {
+const bridgeRequest = () => new Request('https://red-waterfall-2af8.vladimirdemenin5.workers.dev/webhooks/robokassa', {
   method: 'POST',
   headers: { 'content-type': 'application/x-www-form-urlencoded' },
   body: new URLSearchParams(bridgeFields)
@@ -742,7 +743,7 @@ let callbackBridgeCalls = 0;
 let productionBridgeCalls = 0;
 globalThis.fetch = async (input, init) => {
   const target = String(input);
-  if (target === 'https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback') {
+  if (target === 'https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback') {
     callbackBridgeCalls++;
     return worker.fetch(new Request(input, init), previewBridgeEnv);
   }
@@ -753,6 +754,45 @@ globalThis.fetch = async (input, init) => {
   throw new Error('Unexpected test bridge destination: ' + target);
 };
 try {
+  const checkoutAuthRequest = () => new Request('https://fitalpro.test/api/checkout-test', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Fital-Test-Key': bridgeKey },
+    body: '{}'
+  });
+  const configuredBridgeKey = productionBridgeEnv.ROBOKASSA_TEST_ACCESS_KEY;
+  productionBridgeEnv.ROBOKASSA_TEST_ACCESS_KEY = 'different-key';
+  const mismatchedBridgeKey = await worker.fetch(checkoutAuthRequest(), previewBridgeEnv);
+  assert.equal(mismatchedBridgeKey.status, 401);
+  assert.match((await mismatchedBridgeKey.json()).error, /отклонил ключ/i);
+  productionBridgeEnv.ROBOKASSA_TEST_ACCESS_KEY = configuredBridgeKey;
+  const missingSecretResponse = await worker.fetch(new Request(
+    'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bridgeKey },
+      body: JSON.stringify({ action: 'authorize' })
+    }
+  ), { ...productionBridgeEnv, ROBOKASSA_TEST_ACCESS_KEY: '' });
+  assert.equal(missingSecretResponse.status, 503);
+  assert.equal((await missingSecretResponse.json()).code, 'bridge_secret_missing');
+
+  const mockedFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({ ok: false, code: 'bridge_secret_missing' }),
+    { status: 503, headers: { 'content-type': 'application/json' } }
+  );
+  const missingBridgeKey = await worker.fetch(checkoutAuthRequest(), previewBridgeEnv);
+  assert.equal(missingBridgeKey.status, 503);
+  assert.match((await missingBridgeKey.json()).error, /отсутствует секрет/i);
+  globalThis.fetch = async () => { throw new Error('simulated bridge network outage'); };
+  const unavailableBridge = await worker.fetch(checkoutAuthRequest(), previewBridgeEnv);
+  assert.equal(unavailableBridge.status, 503);
+  assert.match((await unavailableBridge.json()).error, /не удалось связаться/i);
+  globalThis.fetch = mockedFetch;
+
+  // Ignore the deliberate failed-key diagnostic request above. Count only
+  // Production bridge calls made while processing the signed ResultURL.
+  productionBridgeCalls = 0;
   const bridged = await worker.fetch(bridgeRequest(), productionBridgeEnv);
   assert.equal(bridged.status, 200);
   assert.equal(await bridged.text(), 'OK42');
@@ -813,7 +853,7 @@ try {
 
   const bridgeClientRef = 'e'.repeat(32);
   const signerResponse = await worker.fetch(new Request(
-    'https://fitalpro.test/internal/robokassa-test-bridge',
+    'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge',
     {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bridgeKey },
@@ -834,12 +874,12 @@ try {
   buyerReturnFields.SignatureValue = robokassaResultSignature(
     buyerReturnFields.OutSum, buyerReturnFields.InvId, 'bridge-password-1', buyerReturnFields
   );
-  const buyerReturnUrl = new URL('https://fitalpro.test/');
+  const buyerReturnUrl = new URL('https://red-waterfall-2af8.vladimirdemenin5.workers.dev/');
   for (const [key, value] of Object.entries(buyerReturnFields)) buyerReturnUrl.searchParams.set(key, value);
   const buyerReturn = await worker.fetch(new Request(buyerReturnUrl, { method: 'GET' }), productionBridgeEnv);
   assert.equal(buyerReturn.status, 303);
   const previewReturn = new URL(buyerReturn.headers.get('location'));
-  assert.equal(previewReturn.hostname, 'fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev');
+  assert.equal(previewReturn.hostname, 'fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev');
   assert.equal(previewReturn.pathname, '/');
   assert.equal(previewReturn.searchParams.get('payment'), 'success');
   assert.equal(previewReturn.searchParams.get('payment'), 'success');
@@ -848,14 +888,14 @@ try {
   // Robokassa may post the browser return to SuccessURL. A test order lives
   // only in Preview D1, so Production must validate Password #1 and redirect
   // to Preview before attempting a Production D1 lookup.
-  const buyerReturnPost = await worker.fetch(new Request('https://fitalpro.test/', {
+  const buyerReturnPost = await worker.fetch(new Request('https://red-waterfall-2af8.vladimirdemenin5.workers.dev/', {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(buyerReturnFields)
   }), productionBridgeEnv);
   assert.equal(buyerReturnPost.status, 303);
   const previewPostReturn = new URL(buyerReturnPost.headers.get('location'));
-  assert.equal(previewPostReturn.hostname, 'fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev');
+  assert.equal(previewPostReturn.hostname, 'fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev');
   assert.equal(previewPostReturn.pathname, '/');
   assert.equal(previewPostReturn.searchParams.get('payment'), 'success');
   assert.equal(previewPostReturn.searchParams.get('ref'), bridgeClientRef);

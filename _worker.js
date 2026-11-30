@@ -1572,7 +1572,7 @@ async function testCheckout(request, env) {
   const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
   if (bridgeMode) {
     const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
-    if (!authorized.ok) return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+    if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, ['bridge_unreachable', 'bridge_secret_missing'].includes(authorized.code) ? 503 : 401);
   } else {
     const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
     if (!expectedKey || !sameHash(md5(expectedKey), md5(suppliedKey)) ||
@@ -1591,7 +1591,7 @@ async function completeTestCheckout(request, env) {
   const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
   if (bridgeMode) {
     const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
-    if (!authorized.ok) return json({ error: 'Тестовый доступ не настроен или ключ неверен.' }, 404);
+    if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, ['bridge_unreachable', 'bridge_secret_missing'].includes(authorized.code) ? 503 : 401);
   } else {
     const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
     if (!expectedKey || !sameHash(md5(expectedKey), md5(suppliedKey)) || !robokassaPassword(env, 2, true)) {
@@ -1653,8 +1653,13 @@ async function completeTestCheckout(request, env) {
   return json({ ok: true, simulated: true, inv_id: Number(order.inv_id) });
 }
 
-const PRODUCTION_TEST_BRIDGE_URL = 'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge';
-const PREVIEW_ROBOKASSA_CALLBACK_URL = 'https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback';
+const PRODUCTION_WORKER_HOST = 'red-waterfall-2af8.vladimirdemenin5.workers.dev';
+const PRODUCTION_TEST_BRIDGE_URL = 'https://' + PRODUCTION_WORKER_HOST + '/internal/robokassa-test-bridge';
+
+function isProductionWorkerRequest(request) {
+  return new URL(request.url).hostname.toLowerCase() === PRODUCTION_WORKER_HOST;
+}
+const PREVIEW_ROBOKASSA_CALLBACK_URL = 'https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback';
 
 async function callProductionTestBridge(accessKey, payload) {
   const key = clean(accessKey, 256);
@@ -1667,20 +1672,43 @@ async function callProductionTestBridge(accessKey, payload) {
       signal: AbortSignal.timeout(15000)
     });
     const data = await response.json().catch(() => ({}));
-    return response.ok && data?.ok === true ? data : { ok: false, error: clean(data?.error, 160) };
+    if (response.ok && data?.ok === true) return data;
+    const code = clean(data?.code, 48) || (response.status === 401 ? 'invalid_access_key' : 'bridge_rejected');
+    return { ok: false, code, status: response.status };
   } catch (error) {
     console.error('Fital Pro Production test bridge request failed:', clean(error?.message, 160));
-    return { ok: false };
+    return { ok: false, code: 'bridge_unreachable' };
   }
 }
 
+function previewBridgeAuthorizationError(result) {
+  if (result?.code === 'bridge_unreachable') {
+    return 'Не удалось связаться с Production-мостом. Проверьте доступность Worker; ключ и пароли не меняйте.';
+  }
+  if (result?.code === 'bridge_secret_missing') {
+    return 'В Production Worker отсутствует секрет ROBOKASSA_TEST_ACCESS_KEY. Тестовые пароли Robokassa здесь ни при чём.';
+  }
+  if (result?.code === 'invalid_access_key') {
+    return 'Production-мост отклонил ключ доступа. Нужен тот же ключ, который сохранён в ROBOKASSA_TEST_ACCESS_KEY; пароли Robokassa не подходят.';
+  }
+  return 'Production-мост отклонил запрос (HTTP ' + Number(result?.status || 0) + '). Секреты не меняйте; требуется диагностика ответа Worker.';
+}
+
 async function productionTestBridge(request, env) {
-  if (env?.FITALPRO_PREVIEW_CI === '1' || request.method !== 'POST') return json({ error: 'Not found' }, 404);
+  // Preview deployments may inherit FITALPRO_PREVIEW_CI in ways that are not
+  // reflected by the local Wrangler test environment. Bind this privileged
+  // endpoint to the canonical Production hostname instead: Preview aliases
+  // remain denied, while the Production bridge cannot be accidentally hidden
+  // by a Preview-only environment flag.
+  if (request.method !== 'POST' || !isProductionWorkerRequest(request)) {
+    return json({ error: 'Not found' }, 404);
+  }
   const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
   const authorization = request.headers.get('authorization') || '';
   const suppliedKey = authorization.startsWith('Bearer ') ? clean(authorization.slice(7), 256) : '';
-  if (!expectedKey || !suppliedKey || !sameHash(md5(expectedKey), md5(suppliedKey))) {
-    return json({ error: 'Not found' }, 404);
+  if (!expectedKey) return json({ ok: false, code: 'bridge_secret_missing' }, 503);
+  if (!suppliedKey || !sameHash(md5(expectedKey), md5(suppliedKey))) {
+    return json({ ok: false, code: 'invalid_access_key' }, 401);
   }
   let body;
   try { body = await request.json(); } catch { return json({ error: 'Invalid request' }, 400); }
@@ -1729,7 +1757,9 @@ async function productionTestBridge(request, env) {
 }
 
 async function forwardTestRobokassaCallback(request, env) {
-  if (env?.FITALPRO_PREVIEW_CI === '1' || request.method !== 'POST') return null;
+  // Only the canonical Production hostname may relay signed test callbacks.
+  // Do not let a Preview-only flag accidentally disable the Production route.
+  if (!isProductionWorkerRequest(request) || request.method !== 'POST') return null;
   const password2 = robokassaPassword(env, 2, true);
   if (!password2) return null;
   const values = await parsePaymentFields(request.clone());
@@ -2593,9 +2623,12 @@ export default {
       const previewTestPath = ['/api/checkout-test', '/api/checkout-test/complete'].includes(url.pathname);
       const previewWebhookPath = ['/webhooks/robokassa', '/internal/robokassa-test-callback', '/'].includes(url.pathname) &&
         ['GET', 'POST'].includes(request.method);
+      const canonicalProductionBridgePath = url.pathname === '/internal/robokassa-test-bridge' &&
+        request.method === 'POST' && isProductionWorkerRequest(request);
       const mutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method);
       if (env.FITALPRO_PREVIEW_CI === '1' &&
-          mutatingMethod && !previewDiagnosticPath && !previewTestPath && !previewWebhookPath) {
+          mutatingMethod && !previewDiagnosticPath && !previewTestPath && !previewWebhookPath &&
+          !canonicalProductionBridgePath) {
         return json({ error: 'Временный Preview: публичные записи и заказы отключены.' }, 503);
       }
       // The shop may point ResultURL and buyer redirects to the same Worker root.
@@ -2616,12 +2649,12 @@ export default {
           // A test checkout belongs to Preview D1. Validate its Password #1
           // browser return before looking up InvId in Production, because the
           // two isolated databases can independently allocate the same number.
-          if (env?.FITALPRO_PREVIEW_CI !== '1') {
+          if (isProductionWorkerRequest(request)) {
             const testPassword1 = robokassaPassword(env, 1, true);
             const returnedRef = getField(callbackFields, 'Shp_ref');
             if (testPassword1 && /^[a-f0-9]{32}$/i.test(returnedRef) &&
                 verifyRobokassaResultSignature(outSum, invId, testPassword1, callbackFields, receivedSignature)) {
-              const previewReturn = new URL('https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/');
+              const previewReturn = new URL('https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev/');
               previewReturn.searchParams.set('payment', 'success');
               previewReturn.searchParams.set('ref', returnedRef);
               return Response.redirect(previewReturn.toString(), 303);

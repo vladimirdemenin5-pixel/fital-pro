@@ -63,7 +63,7 @@ jobs:
             if (missing.length) {
               throw new Error("Missing required Cloudflare Worker secrets: " + missing.join(", "));
             }
-            console.log("PASS: all three required production Robokassa secret bindings are present; optional test-only secrets are not required for production deployment");
+            console.log("PASS: all required live Robokassa credentials are present; isolated test-bridge secrets remain optional for normal Production deployment; secret values are never printed");
           '
 
       - name: Sync Groq API key to Production Worker
