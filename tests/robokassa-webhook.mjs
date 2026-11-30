@@ -732,7 +732,7 @@ const productionBridgeEnv = {
   ROBOKASSA_IS_TEST: '0',
   FITALPRO_PREVIEW_CI: '1', // A leaked Preview flag must not disable canonical Production bridge routes.
   ROBOKASSA_TEST_ACCESS_KEY: bridgeKey,
-  ROBOKASSA_MERCHANT_LOGIN: 'fitalpro-test',
+  ROBOKASSA_MERCHANT_LOGIN: 'fitalpro',
   ROBOKASSA_TEST_PASSWORD1: 'bridge-password-1',
   ROBOKASSA_TEST_PASSWORD2: password2
 };
@@ -903,7 +903,7 @@ try {
   const signerPayload = await signerResponse.json();
   const signedUrl = new URL(signerPayload.confirmation_url);
   assert.equal(signedUrl.searchParams.get('IsTest'), '1');
-  assert.equal(signedUrl.searchParams.get('MerchantLogin'), 'fitalpro-test');
+  assert.equal(signedUrl.searchParams.get('MerchantLogin'), 'fitalpro');
   assert.equal(signedUrl.searchParams.get('OutSum'), '990.00');
   assert.equal(signedUrl.searchParams.has('Shp_ref'), false);
   assert.equal(signedUrl.searchParams.has('Receipt'), false);
