@@ -1580,6 +1580,9 @@ async function aiPlanDiagnostic(request, env) {
 }
 
 async function testProductionBridge(request, env) {
+  if (request.method !== 'POST') {
+    return json({ ok: false, code: 'bridge_wrong_method', error: 'Используйте POST для проверки Production-моста.' }, 405, { Allow: 'POST' });
+  }
   const suppliedKey = clean(request.headers.get('X-Fital-Test-Key'), 256);
   if (!suppliedKey) {
     return json({
@@ -1779,10 +1782,10 @@ async function productionTestBridge(request, env) {
   // Worker-to-Worker fetches can be presented through an internal host alias.
   // Preview deployments always set ROBOKASSA_IS_TEST=1 and remain denied.
   if (request.method !== 'POST') {
-    return json({ ok: false, code: 'bridge_wrong_method' }, 404);
+    return json({ ok: false, code: 'bridge_wrong_method', error: 'Use POST for the internal test bridge.' }, 405, { Allow: 'POST' });
   }
   if (env?.ROBOKASSA_IS_TEST !== '0') {
-    return json({ ok: false, code: 'bridge_not_production' }, 404);
+    return json({ ok: false, code: 'bridge_not_production', error: 'The internal test bridge is available only on the existing Production Worker.' }, 503);
   }
   const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
   const authorization = request.headers.get('authorization') || '';
@@ -2790,11 +2793,11 @@ export default {
       }
       if (url.pathname === '/api/ai-diagnostic' && request.method === 'POST') return await aiPlanDiagnostic(request, env);
       if (url.pathname === '/api/ai-data-flow-diagnostic' && request.method === 'POST') return await aiDataFlowDiagnostic(request, env);
-      if (url.pathname === '/api/checkout-test/bridge-check' && request.method === 'POST') return await testProductionBridge(request, env);
+      if (url.pathname === '/api/checkout-test/bridge-check') return await testProductionBridge(request, env);
       if (url.pathname === '/api/checkout-test' && request.method === 'POST') return await testCheckout(request, env);
       if (url.pathname === '/api/checkout-test/complete' && request.method === 'POST') return await completeTestCheckout(request, env);
       if (url.pathname === '/api/checkout' && request.method === 'POST') return await checkout(request, env);
-      if (url.pathname === '/internal/robokassa-test-bridge' && request.method === 'POST') return await productionTestBridge(request, env);
+      if (url.pathname === '/internal/robokassa-test-bridge') return await productionTestBridge(request, env);
       if (url.pathname === '/internal/robokassa-test-callback' && request.method === 'POST') {
         return await receivePreviewRobokassaCallback(request, env);
       }
