@@ -84,13 +84,16 @@
     const value = id => document.getElementById(id).value;
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-    async function checkPayment(ref) {
+    async function checkPayment(order) {
       form.hidden = true;
       testActions.hidden = true;
       say('Проверяю статус тестового заказа и создание доступа…');
+      const statusQuery = order.ref
+        ? 'ref=' + encodeURIComponent(order.ref)
+        : 'id=' + encodeURIComponent(order.id);
       for (let i = 0; i < 24; i++) {
         try {
-          const response = await fetch('/api/payment-status?ref=' + encodeURIComponent(ref), { credentials: 'same-origin', cache: 'no-store' });
+          const response = await fetch('/api/payment-status?' + statusQuery, { credentials: 'same-origin', cache: 'no-store' });
           const data = await response.json();
           if (data.status === 'active' && data.access_token) {
             say('УСПЕШНО: внутреннее тестовое уведомление прошло через /webhooks/robokassa. Подписка, профиль и персональный план сохранены в D1; доступ активирован. Это не подтверждение оплаты со стороны Robokassa. Токен не выводится на страницу.');
@@ -103,8 +106,8 @@
       say('Пока нет подтверждённого доступа. Не повторяйте оплату. Заказ можно проверить повторно — webhook Robokassa может прийти с задержкой.');
     }
 
-    if (params.get('payment') === 'success' && params.get('ref')) {
-      checkPayment(params.get('ref'));
+    if (params.get('payment') === 'success' && (params.get('ref') || params.get('id'))) {
+      checkPayment({ ref: params.get('ref'), id: params.get('id') });
     } else if (params.get('payment') === 'fail') {
       say('Robokassa вернула неуспешную тестовую оплату. Рабочий режим не затронут. Можно вернуться к форме и повторить тест.');
     }
