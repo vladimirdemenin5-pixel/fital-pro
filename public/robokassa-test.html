@@ -19,6 +19,7 @@
     #testActions[hidden] { display: none; }
     #testActions p { margin: 0 0 10px; }
     #openRobokassa { background: #d7e5f5; color: #152235; }
+    #bridgeCheck { margin-top: 8px; background: #b8d7c8; color: #14251d; }
     #simulationNote { font-size: 13px; }
     #message { margin-top: 18px; padding: 12px; border-radius: 9px; background: #101a26; white-space: pre-wrap; }
     .note { font-size: 13px; }
@@ -31,6 +32,7 @@
     <form id="testForm">
       <label for="testKey">Ключ доступа к тестированию</label>
       <input id="testKey" type="password" autocomplete="off" required>
+      <button id="bridgeCheck" type="button">Проверить связь с Production-мостом (без заказа)</button>
       <label for="plan">Тариф для теста</label>
       <select id="plan">
         <option value="Питание">Питание — 990 ₽</option>
@@ -77,6 +79,7 @@
     const testActions = document.getElementById('testActions');
     const simulateButton = document.getElementById('simulate');
     const openRobokassaButton = document.getElementById('openRobokassa');
+    const bridgeCheckButton = document.getElementById('bridgeCheck');
     let activeClientRef = '';
     let confirmationUrl = '';
     const params = new URLSearchParams(location.search);
@@ -111,6 +114,32 @@
     } else if (params.get('payment') === 'fail') {
       say('Robokassa вернула неуспешную тестовую оплату. Рабочий режим не затронут. Можно вернуться к форме и повторить тест.');
     }
+
+    bridgeCheckButton.addEventListener('click', async () => {
+      const key = value('testKey');
+      if (!key) {
+        say('Сначала введи существующий ключ доступа к тестированию.');
+        return;
+      }
+      bridgeCheckButton.disabled = true;
+      say('Проверяю Production-мост. Заказ не создаётся, ИИ не вызывается, D1 не изменяется…');
+      try {
+        const response = await fetch('/api/checkout-test/bridge-check', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'X-Fital-Test-Key': key }
+        });
+        const data = await response.json();
+        if (!response.ok || data.ok !== true) {
+          throw new Error(data.error || ('Проверка моста завершилась ошибкой HTTP ' + response.status + '.'));
+        }
+        say(data.message || 'Связь с Production-мостом подтверждена. Заказ не создавался.');
+      } catch (error) {
+        say(error.message || 'Не удалось проверить Production-мост.');
+      } finally {
+        bridgeCheckButton.disabled = false;
+      }
+    });
 
     openRobokassaButton.addEventListener('click', () => {
       if (confirmationUrl) location.assign(confirmationUrl);
