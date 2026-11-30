@@ -1416,7 +1416,7 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
 
   const clientRef = crypto.randomUUID().replaceAll('-', '');
   const now = new Date().toISOString();
-  const checkoutAmount = testMode ? '10.00' : product.amount;
+  const checkoutAmount = product.amount;
   const checkoutDescription = testMode ? 'Fital Pro - oplata uslugi' : product.label;
   const order = await env.DB.prepare(
     'INSERT INTO pending_orders (client_ref,plan,amount,customer_contact,profile_json,plan_json,status,created_at,updated_at,pd_consent_at,pd_policy_version,offer_accepted_at,offer_version,is_test) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING inv_id'
@@ -1429,7 +1429,7 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
   let confirmationUrl;
   if (previewBridge) {
     const bridgeResponse = await callProductionTestBridge(bridgeAccessKey, {
-      action: 'sign_checkout', inv_id: invId, client_ref: clientRef, plan: planKey
+      action: 'sign_checkout', inv_id: invId, client_ref: clientRef, plan: planKey, amount: checkoutAmount
     });
     if (!bridgeResponse.ok || !bridgeResponse.confirmation_url) {
       console.error('Fital Pro Preview could not obtain a Robokassa test URL:', clean(bridgeResponse.error, 180));
@@ -1440,14 +1440,14 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
     const merchant = clean(env.ROBOKASSA_MERCHANT_LOGIN, 120);
     const params = new URLSearchParams();
     params.set('MerchantLogin', merchant);
-    params.set('OutSum', testMode ? '10.00' : product.amount);
+    params.set('OutSum', checkoutAmount);
     params.set('InvId', String(invId));
     params.set('Description', testMode ? 'Fital Pro - oplata uslugi' : product.label);
     if (testMode) {
       params.set('Culture', 'ru');
       params.set('Encoding', 'utf-8');
       params.set('SignatureValue', buildRobokassaTestPaymentSignature({
-        merchant, outSum: '10.00', invId, password1
+        merchant, outSum: checkoutAmount, invId, password1
       }));
       params.set('IsTest', '1');
     } else {
@@ -1742,10 +1742,10 @@ async function productionTestBridge(request, env) {
     return json({ error: 'Invalid test order details' }, 400);
   }
   if (action === 'sign_result') {
-    if (amount !== '10.00') return json({ error: 'Test amount mismatch' }, 400);
+    if (amount !== product.amount) return json({ error: 'Test amount mismatch' }, 400);
     const password2 = robokassaPassword(env, 2, true);
     if (!password2) return json({ error: 'Test Password #2 is not configured in Production' }, 503);
-    const fields = { OutSum: '10.00', InvId: String(invId) };
+    const fields = { OutSum: amount, InvId: String(invId) };
     return json({ ok: true, signature: robokassaResultSignature(fields.OutSum, fields.InvId, password2, fields) });
   }
   if (action !== 'sign_checkout') return json({ error: 'Unsupported bridge action' }, 400);
@@ -1754,13 +1754,13 @@ async function productionTestBridge(request, env) {
   if (!merchant || !password1) return json({ error: 'Test checkout credentials are not configured in Production' }, 503);
   const params = new URLSearchParams();
   params.set('MerchantLogin', merchant);
-  params.set('OutSum', '10.00');
+  params.set('OutSum', amount);
   params.set('InvId', String(invId));
   params.set('Description', 'Fital Pro - oplata uslugi');
   params.set('Culture', 'ru');
   params.set('Encoding', 'utf-8');
   params.set('SignatureValue', buildRobokassaTestPaymentSignature({
-    merchant, outSum: '10.00', invId, password1
+    merchant, outSum: amount, invId, password1
   }));
   params.set('IsTest', '1');
   return json({ ok: true, confirmation_url: 'https://auth.robokassa.ru/Merchant/Index.aspx?' + params.toString() });
@@ -2143,7 +2143,7 @@ async function aiDataFlowDiagnostic(request, env) {
       invId,
       password1: testPassword1
     });
-    if (!Number.isSafeInteger(invId) || invId < 1 || outSum !== '10.00' ||
+    if (!Number.isSafeInteger(invId) || invId < 1 || outSum !== PLANS[planKey].amount ||
         !sameHash(paymentSignature, expectedPaymentSignature) ||
         confirmation.searchParams.has('Shp_ref') || confirmation.searchParams.has('Receipt') ||
         confirmation.searchParams.get('IsTest') !== '1' ||
