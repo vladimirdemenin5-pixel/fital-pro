@@ -723,6 +723,7 @@ const productionBridgeDb = new MockD1();
 const productionBridgeEnv = {
   DB: productionBridgeDb,
   ROBOKASSA_IS_TEST: '0',
+  FITALPRO_PREVIEW_CI: '1', // A leaked Preview flag must not disable canonical Production bridge routes.
   ROBOKASSA_TEST_ACCESS_KEY: bridgeKey,
   ROBOKASSA_MERCHANT_LOGIN: 'fitalpro-test',
   ROBOKASSA_TEST_PASSWORD1: 'bridge-password-1',
@@ -732,7 +733,7 @@ const bridgeFields = { OutSum: '990.00', InvId: '42', Shp_ref: order.client_ref 
 bridgeFields.SignatureValue = robokassaResultSignature(
   bridgeFields.OutSum, bridgeFields.InvId, password2, bridgeFields
 );
-const bridgeRequest = () => new Request('https://fitalpro.test/webhooks/robokassa', {
+const bridgeRequest = () => new Request('https://red-waterfall-2af8.vladimirdemenin5.workers.dev/webhooks/robokassa', {
   method: 'POST',
   headers: { 'content-type': 'application/x-www-form-urlencoded' },
   body: new URLSearchParams(bridgeFields)
@@ -873,7 +874,7 @@ try {
   buyerReturnFields.SignatureValue = robokassaResultSignature(
     buyerReturnFields.OutSum, buyerReturnFields.InvId, 'bridge-password-1', buyerReturnFields
   );
-  const buyerReturnUrl = new URL('https://fitalpro.test/');
+  const buyerReturnUrl = new URL('https://red-waterfall-2af8.vladimirdemenin5.workers.dev/');
   for (const [key, value] of Object.entries(buyerReturnFields)) buyerReturnUrl.searchParams.set(key, value);
   const buyerReturn = await worker.fetch(new Request(buyerReturnUrl, { method: 'GET' }), productionBridgeEnv);
   assert.equal(buyerReturn.status, 303);
