@@ -1707,7 +1707,7 @@ function previewBridgeAuthorizationError(result) {
     return 'Production-мост получил неверный HTTP-метод. Это ошибка маршрутизации Worker; секреты не меняйте.';
   }
   if (result?.code === 'bridge_secret_missing') {
-    return 'Production Worker не видит ROBOKASSA_TEST_ACCESS_KEY. Секреты не меняйте; требуется проверка привязки секрета к активной версии.';
+    return 'В Production Worker отсутствует секрет ROBOKASSA_TEST_ACCESS_KEY. Секреты не меняйте; требуется проверка привязки секрета к активной версии.';
   }
   if (result?.code === 'invalid_access_key') {
     return 'Production-мост отклонил ключ тестирования (HTTP 401). Пароли Robokassa не подходят; секреты не меняйте.';
