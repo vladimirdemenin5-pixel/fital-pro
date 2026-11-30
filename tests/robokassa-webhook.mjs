@@ -743,7 +743,7 @@ let callbackBridgeCalls = 0;
 let productionBridgeCalls = 0;
 globalThis.fetch = async (input, init) => {
   const target = String(input);
-  if (target === 'https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback') {
+  if (target === 'https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback') {
     callbackBridgeCalls++;
     return worker.fetch(new Request(input, init), previewBridgeEnv);
   }
@@ -879,7 +879,7 @@ try {
   const buyerReturn = await worker.fetch(new Request(buyerReturnUrl, { method: 'GET' }), productionBridgeEnv);
   assert.equal(buyerReturn.status, 303);
   const previewReturn = new URL(buyerReturn.headers.get('location'));
-  assert.equal(previewReturn.hostname, 'fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev');
+  assert.equal(previewReturn.hostname, 'fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev');
   assert.equal(previewReturn.pathname, '/');
   assert.equal(previewReturn.searchParams.get('payment'), 'success');
   assert.equal(previewReturn.searchParams.get('payment'), 'success');
@@ -895,7 +895,7 @@ try {
   }), productionBridgeEnv);
   assert.equal(buyerReturnPost.status, 303);
   const previewPostReturn = new URL(buyerReturnPost.headers.get('location'));
-  assert.equal(previewPostReturn.hostname, 'fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev');
+  assert.equal(previewPostReturn.hostname, 'fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev');
   assert.equal(previewPostReturn.pathname, '/');
   assert.equal(previewPostReturn.searchParams.get('payment'), 'success');
   assert.equal(previewPostReturn.searchParams.get('ref'), bridgeClientRef);
