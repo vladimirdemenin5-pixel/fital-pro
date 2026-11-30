@@ -1659,7 +1659,7 @@ const PRODUCTION_TEST_BRIDGE_URL = 'https://' + PRODUCTION_WORKER_HOST + '/inter
 function isProductionWorkerRequest(request) {
   return new URL(request.url).hostname.toLowerCase() === PRODUCTION_WORKER_HOST;
 }
-const PREVIEW_ROBOKASSA_CALLBACK_URL = 'https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback';
+const PREVIEW_ROBOKASSA_CALLBACK_URL = 'https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback';
 
 async function callProductionTestBridge(accessKey, payload) {
   const key = clean(accessKey, 256);
@@ -2654,7 +2654,7 @@ export default {
             const returnedRef = getField(callbackFields, 'Shp_ref');
             if (testPassword1 && /^[a-f0-9]{32}$/i.test(returnedRef) &&
                 verifyRobokassaResultSignature(outSum, invId, testPassword1, callbackFields, receivedSignature)) {
-              const previewReturn = new URL('https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/');
+              const previewReturn = new URL('https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev/');
               previewReturn.searchParams.set('payment', 'success');
               previewReturn.searchParams.set('ref', returnedRef);
               return Response.redirect(previewReturn.toString(), 303);
