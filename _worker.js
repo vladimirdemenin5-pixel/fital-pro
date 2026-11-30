@@ -1610,13 +1610,55 @@ async function testProductionBridge(request, env) {
       error: previewBridgeAuthorizationError(authorized)
     }, status);
   }
+
+  // Authentication alone does not prove that the configured Robokassa test
+  // credentials can sign a checkout and its ResultURL. Exercise both signer
+  // operations with a non-existent sentinel order; this performs no D1 write,
+  // creates no payment and never calls AI or opens the Robokassa page.
+  const probe = {
+    inv_id: 1,
+    client_ref: '00000000000000000000000000000000',
+    plan: 'Питание',
+    amount: '10.00'
+  };
+  const checkoutSigner = await callProductionTestBridge(suppliedKey, { action: 'sign_checkout', ...probe });
+  if (!checkoutSigner.ok || !checkoutSigner.confirmation_url) {
+    const status = ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production',
+      'bridge_wrong_method', 'bridge_non_json_response', 'bridge_rejected'].includes(checkoutSigner.code) ? 503 : 502;
+    return json({
+      ok: false,
+      code: checkoutSigner.code || 'checkout_signing_unavailable',
+      error: 'Production-мост доступен, но не смог проверить подпись тестового платежа. Проверьте конфигурацию тестовых реквизитов Robokassa; секреты не меняйте.'
+    }, status);
+  }
+  let signedCheckout;
+  try { signedCheckout = new URL(checkoutSigner.confirmation_url); }
+  catch { return json({ ok: false, code: 'invalid_checkout_signer_response', error: 'Production вернул некорректную ссылку тестовой оплаты.' }, 502); }
+  if (signedCheckout.hostname !== 'auth.robokassa.ru' ||
+      signedCheckout.searchParams.get('IsTest') !== '1' ||
+      signedCheckout.searchParams.get('OutSum') !== '10.00' ||
+      !signedCheckout.searchParams.get('SignatureValue')) {
+    return json({ ok: false, code: 'invalid_checkout_signer_response', error: 'Production вернул некорректные параметры тестовой подписи Robokassa.' }, 502);
+  }
+  const resultSigner = await callProductionTestBridge(suppliedKey, { action: 'sign_result', ...probe });
+  if (!resultSigner.ok || !/^[a-f0-9]{32}$/i.test(clean(resultSigner.signature, 64))) {
+    const status = ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production',
+      'bridge_wrong_method', 'bridge_non_json_response', 'bridge_rejected'].includes(resultSigner.code) ? 503 : 502;
+    return json({
+      ok: false,
+      code: resultSigner.code || 'result_signing_unavailable',
+      error: 'Production-мост доступен, но не смог проверить подпись ResultURL. Проверьте тестовый Password #2 в активной версии Worker; секреты не меняйте.'
+    }, status);
+  }
   return json({
     ok: true,
     bridge: 'reachable',
+    checkout_signing: true,
+    result_signing: true,
     payment_created: false,
     ai_called: false,
     d1_written: false,
-    message: 'Связь с Production-мостом подтверждена. Заказ, платёж и записи в D1 не создавались; ИИ не вызывался.'
+    message: 'Production-мост и обе тестовые подписи Robokassa проверены. Заказ, платёж и записи в D1 не создавались; ИИ не вызывался.'
   });
 }
 
