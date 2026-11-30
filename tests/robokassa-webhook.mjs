@@ -888,7 +888,7 @@ try {
   // Robokassa may post the browser return to SuccessURL. A test order lives
   // only in Preview D1, so Production must validate Password #1 and redirect
   // to Preview before attempting a Production D1 lookup.
-  const buyerReturnPost = await worker.fetch(new Request('https://fitalpro.test/', {
+  const buyerReturnPost = await worker.fetch(new Request('https://red-waterfall-2af8.vladimirdemenin5.workers.dev/', {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(buyerReturnFields)
