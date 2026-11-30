@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const robokassaTestPage = readFileSync(new URL('../public/robokassa-test.html', import.meta.url), 'utf8');
+const mainAppScript = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+assert.match(mainAppScript, /const invoiceId = params\.get\('payment'\) === 'success' \? params\.get\('id'\) : null;/,
+  'main app must recognize the Preview invoice ID returned through the Production Worker');
+assert.match(mainAppScript, /'id=' \+ encodeURIComponent\(invoiceId\)/,
+  'main app must poll payment status by invoice ID for test payments without Shp_ref');
 assert.match(robokassaTestPage, /params\.get\('payment'\) === 'success' && \(params\.get\('ref'\) \|\| params\.get\('id'\)\)/,
   'Robokassa browser return must recognize InvId when the test flow omits Shp_ref');
 assert.match(robokassaTestPage, /'id=' \+ encodeURIComponent\(order\.id\)/,
