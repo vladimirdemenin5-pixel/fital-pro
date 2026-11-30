@@ -483,7 +483,9 @@ const clientRef = flowDb.orders.get(Number(invId))?.client_ref;
 assert.ok(invId && clientRef, 'the saved order must retain its internal client reference');
 assert.equal(paymentUrl.searchParams.has('Shp_ref'), false, 'the Robokassa test payment link must not send optional Shp parameters');
 assert.equal(paymentUrl.searchParams.has('Receipt'), false, 'the minimal test payment link must not send Receipt');
-assert.equal(paymentUrl.searchParams.get('OutSum'), '990.00', 'test checkout must use the selected tariff price');
+assert.equal(paymentUrl.searchParams.get('OutSum'), '10.00', 'reference Robokassa test flow must charge 10 RUB while retaining the selected tariff');
+assert.equal(flowDb.orders.get(Number(invId)).plan, 'Питание');
+assert.equal(flowDb.orders.get(Number(invId)).amount, '10.00');
 assert.equal(paymentUrl.searchParams.get('IsTest'), '1');
 
 const lockedPlanResponse = await worker.fetch(new Request('https://fitalpro.test/api/plan'), flowEnv);
@@ -725,7 +727,7 @@ assert.equal(liveCompletionDb.payments.size, 0, 'test route must not create a pa
 // Production; Preview owns the order and all subscription writes.
 const bridgeKey = 'existing-production-test-access-key';
 const previewBridgeDb = new MockD1();
-previewBridgeDb.orders.set(42, { ...order, inv_id: 42, is_test: 1, status: 'pending' });
+previewBridgeDb.orders.set(42, { ...order, inv_id: 42, amount: '10.00', is_test: 1, status: 'pending' });
 const previewBridgeEnv = {
   DB: previewBridgeDb,
   FITALPRO_PREVIEW_CI: '1',
@@ -741,7 +743,7 @@ const productionBridgeEnv = {
   ROBOKASSA_TEST_PASSWORD1: 'bridge-password-1',
   ROBOKASSA_TEST_PASSWORD2: password2
 };
-const bridgeFields = { OutSum: '990.00', InvId: '42' };
+const bridgeFields = { OutSum: '10.00', InvId: '42' };
 bridgeFields.SignatureValue = robokassaResultSignature(
   bridgeFields.OutSum, bridgeFields.InvId, password2, bridgeFields
 );
@@ -901,7 +903,7 @@ try {
     {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bridgeKey },
-      body: JSON.stringify({ action: 'sign_checkout', inv_id: 42, client_ref: bridgeClientRef, plan: 'Питание', amount: '990.00' })
+      body: JSON.stringify({ action: 'sign_checkout', inv_id: 42, client_ref: bridgeClientRef, plan: 'Питание', amount: '10.00' })
     }
   ), productionBridgeEnv);
   assert.equal(signerResponse.status, 200);
@@ -909,13 +911,13 @@ try {
   const signedUrl = new URL(signerPayload.confirmation_url);
   assert.equal(signedUrl.searchParams.get('IsTest'), '1');
   assert.equal(signedUrl.searchParams.get('MerchantLogin'), 'fitalpro');
-  assert.equal(signedUrl.searchParams.get('OutSum'), '990.00');
+  assert.equal(signedUrl.searchParams.get('OutSum'), '10.00');
   assert.equal(signedUrl.searchParams.has('Shp_ref'), false);
   assert.equal(signedUrl.searchParams.has('Receipt'), false);
   assert.equal(signedUrl.searchParams.get('Description'), 'Fital Pro - oplata uslugi');
 
   const buyerReturnFields = {
-    OutSum: '990.00', InvId: '42'
+    OutSum: '10.00', InvId: '42'
   };
   buyerReturnFields.SignatureValue = robokassaResultSignature(
     buyerReturnFields.OutSum, buyerReturnFields.InvId, 'bridge-password-1', buyerReturnFields
