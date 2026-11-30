@@ -1653,7 +1653,12 @@ async function completeTestCheckout(request, env) {
   return json({ ok: true, simulated: true, inv_id: Number(order.inv_id) });
 }
 
-const PRODUCTION_TEST_BRIDGE_URL = 'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge';
+const PRODUCTION_WORKER_HOST = 'red-waterfall-2af8.vladimirdemenin5.workers.dev';
+const PRODUCTION_TEST_BRIDGE_URL = 'https://' + PRODUCTION_WORKER_HOST + '/internal/robokassa-test-bridge';
+
+function isProductionWorkerRequest(request) {
+  return new URL(request.url).hostname.toLowerCase() === PRODUCTION_WORKER_HOST;
+}
 const PREVIEW_ROBOKASSA_CALLBACK_URL = 'https://fix-robokassa-test-completion-check-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback';
 
 async function callProductionTestBridge(accessKey, payload) {
@@ -1695,8 +1700,7 @@ async function productionTestBridge(request, env) {
   // endpoint to the canonical Production hostname instead: Preview aliases
   // remain denied, while the Production bridge cannot be accidentally hidden
   // by a Preview-only environment flag.
-  const requestHost = new URL(request.url).hostname.toLowerCase();
-  if (request.method !== 'POST' || requestHost !== 'red-waterfall-2af8.vladimirdemenin5.workers.dev') {
+  if (request.method !== 'POST' || !isProductionWorkerRequest(request)) {
     return json({ error: 'Not found' }, 404);
   }
   const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
@@ -1753,7 +1757,9 @@ async function productionTestBridge(request, env) {
 }
 
 async function forwardTestRobokassaCallback(request, env) {
-  if (env?.FITALPRO_PREVIEW_CI === '1' || request.method !== 'POST') return null;
+  // Only the canonical Production hostname may relay signed test callbacks.
+  // Do not let a Preview-only flag accidentally disable the Production route.
+  if (!isProductionWorkerRequest(request) || request.method !== 'POST') return null;
   const password2 = robokassaPassword(env, 2, true);
   if (!password2) return null;
   const values = await parsePaymentFields(request.clone());
@@ -2640,7 +2646,7 @@ export default {
           // A test checkout belongs to Preview D1. Validate its Password #1
           // browser return before looking up InvId in Production, because the
           // two isolated databases can independently allocate the same number.
-          if (env?.FITALPRO_PREVIEW_CI !== '1') {
+          if (isProductionWorkerRequest(request)) {
             const testPassword1 = robokassaPassword(env, 1, true);
             const returnedRef = getField(callbackFields, 'Shp_ref');
             if (testPassword1 && /^[a-f0-9]{32}$/i.test(returnedRef) &&
