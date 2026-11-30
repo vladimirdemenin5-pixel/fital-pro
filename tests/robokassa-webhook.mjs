@@ -765,6 +765,18 @@ try {
   assert.equal(mismatchedBridgeKey.status, 401);
   assert.match((await mismatchedBridgeKey.json()).error, /отклонил ключ/i);
   productionBridgeEnv.ROBOKASSA_TEST_ACCESS_KEY = configuredBridgeKey;
+  const previewModeBridgeResponse = await worker.fetch(new Request(
+    'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bridgeKey },
+      body: JSON.stringify({ action: 'authorize' })
+    }
+  ), { ...productionBridgeEnv, ROBOKASSA_IS_TEST: '1' });
+  assert.equal(previewModeBridgeResponse.status, 404,
+    'the signing bridge must be unavailable when the Worker is in test mode');
+  assert.equal((await previewModeBridgeResponse.json()).code, 'bridge_not_production');
+
   const missingSecretResponse = await worker.fetch(new Request(
     'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge',
     {
