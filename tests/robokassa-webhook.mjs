@@ -788,6 +788,12 @@ try {
   assert.equal(previewBridgeDb.payments.size, paymentCountBeforeBridgeCheck);
   assert.equal(previewBridgeDb.subscriptions.size, subscriptionCountBeforeBridgeCheck);
 
+  const wrongMethodBridgeCheck = await worker.fetch(new Request(
+    'https://fitalpro.test/api/checkout-test/bridge-check', { method: 'GET' }
+  ), previewBridgeEnv);
+  assert.equal(wrongMethodBridgeCheck.status, 405);
+  assert.equal((await wrongMethodBridgeCheck.json()).code, 'bridge_wrong_method');
+
   const missingBridgeCheckKey = await worker.fetch(new Request(
     'https://fitalpro.test/api/checkout-test/bridge-check', { method: 'POST' }
   ), previewBridgeEnv);
@@ -816,9 +822,16 @@ try {
       body: JSON.stringify({ action: 'authorize' })
     }
   ), { ...productionBridgeEnv, ROBOKASSA_IS_TEST: '1' });
-  assert.equal(previewModeBridgeResponse.status, 404,
-    'the signing bridge must be unavailable when the Worker is in test mode');
+  assert.equal(previewModeBridgeResponse.status, 503,
+    'the signing bridge must clearly report that the Worker is not in Production mode');
   assert.equal((await previewModeBridgeResponse.json()).code, 'bridge_not_production');
+
+  const wrongMethodProductionBridge = await worker.fetch(new Request(
+    'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge',
+    { method: 'GET' }
+  ), productionBridgeEnv);
+  assert.equal(wrongMethodProductionBridge.status, 405);
+  assert.equal((await wrongMethodProductionBridge.json()).code, 'bridge_wrong_method');
 
   const missingSecretResponse = await worker.fetch(new Request(
     'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge',
