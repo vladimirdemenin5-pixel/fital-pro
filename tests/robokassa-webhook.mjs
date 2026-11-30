@@ -1,4 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const robokassaTestPage = readFileSync(new URL('../public/robokassa-test.html', import.meta.url), 'utf8');
+assert.match(robokassaTestPage, /params\.get\('payment'\) === 'success' && \(params\.get\('ref'\) \|\| params\.get\('id'\)\)/,
+  'Robokassa browser return must recognize InvId when the test flow omits Shp_ref');
+assert.match(robokassaTestPage, /'id=' \+ encodeURIComponent\(order\.id\)/,
+  'test page must poll payment status by InvId when no client reference is returned');
 import {
   robokassaWebhook,
   paymentStatus,
