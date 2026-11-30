@@ -1690,7 +1690,15 @@ function previewBridgeAuthorizationError(result) {
 }
 
 async function productionTestBridge(request, env) {
-  if (env?.FITALPRO_PREVIEW_CI === '1' || request.method !== 'POST') return json({ error: 'Not found' }, 404);
+  // Preview deployments may inherit FITALPRO_PREVIEW_CI in ways that are not
+  // reflected by the local Wrangler test environment. Bind this privileged
+  // endpoint to the canonical Production hostname instead: Preview aliases
+  // remain denied, while the Production bridge cannot be accidentally hidden
+  // by a Preview-only environment flag.
+  const requestHost = new URL(request.url).hostname.toLowerCase();
+  if (request.method !== 'POST' || requestHost !== 'red-waterfall-2af8.vladimirdemenin5.workers.dev') {
+    return json({ error: 'Not found' }, 404);
+  }
   const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
   const authorization = request.headers.get('authorization') || '';
   const suppliedKey = authorization.startsWith('Bearer ') ? clean(authorization.slice(7), 256) : '';
