@@ -47,6 +47,12 @@ function setRobokassaReceiptParameter(params, receiptJson) {
   return encodedReceipt;
 }
 
+function buildRobokassaTestPaymentSignature({ merchant, outSum, invId, password1 }) {
+  // Reference test flow: MerchantLogin:OutSum:InvId:Password #1.
+  // No Receipt, SuccessUrl2/FailUrl2 or Shp_* parameters are sent in this path.
+  return md5([merchant, outSum, invId, password1].join(':'));
+}
+
 function buildRobokassaPaymentSignature({ merchant, outSum, invId, receipt = '', successUrl2, failUrl2, password1, clientRef }) {
   // Include only modifiers actually sent to Robokassa, in its documented order.
   // Empty StepByStep/ResultUrl2 slots must not add extra separators to SignatureValue.
@@ -1410,9 +1416,11 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
 
   const clientRef = crypto.randomUUID().replaceAll('-', '');
   const now = new Date().toISOString();
+  const checkoutAmount = testMode ? '10.00' : product.amount;
+  const checkoutDescription = testMode ? 'Fital Pro - oplata uslugi' : product.label;
   const order = await env.DB.prepare(
     'INSERT INTO pending_orders (client_ref,plan,amount,customer_contact,profile_json,plan_json,status,created_at,updated_at,pd_consent_at,pd_policy_version,offer_accepted_at,offer_version,is_test) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING inv_id'
-  ).bind(clientRef, planKey, product.amount, contact, JSON.stringify(profile), JSON.stringify(plan), 'pending', now, now, now, '2026-11-23', now, '2026-11-21', testMode ? 1 : 0).first();
+  ).bind(clientRef, planKey, checkoutAmount, contact, JSON.stringify(profile), JSON.stringify(plan), 'pending', now, now, now, '2026-11-23', now, '2026-11-21', testMode ? 1 : 0).first();
   const invId = Number(order?.inv_id);
   if (!Number.isSafeInteger(invId) || invId < 1) {
     throw new Error('Не удалось сохранить заказ. Попробуйте ещё раз.');
@@ -1432,26 +1440,34 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
     const merchant = clean(env.ROBOKASSA_MERCHANT_LOGIN, 120);
     const params = new URLSearchParams();
     params.set('MerchantLogin', merchant);
-    params.set('OutSum', product.amount);
+    params.set('OutSum', testMode ? '10.00' : product.amount);
     params.set('InvId', String(invId));
-    params.set('Description', product.label);
-    const receipt = { items: [{
-      name: product.label.slice(0, 128), quantity: 1, sum: Number(product.amount),
-      payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
-    }] };
-    const receiptForSignature = setRobokassaReceiptParameter(params, JSON.stringify(receipt));
-    params.set('Culture', 'ru');
-    params.set('Encoding', 'utf-8');
-    const { successUrl2, failUrl2 } = setRobokassaRedirectParameters(params, {
-      forceTestMode, requestUrl: request.url, clientRef
-    });
-    const signature = buildRobokassaPaymentSignature({
-      merchant, outSum: product.amount, invId, receipt: receiptForSignature,
-      successUrl2, failUrl2, password1, clientRef
-    });
-    params.set('SignatureValue', signature);
-    params.set('Shp_ref', clientRef);
-    if (testMode) params.set('IsTest', '1');
+    params.set('Description', testMode ? 'Fital Pro - oplata uslugi' : product.label);
+    if (testMode) {
+      params.set('Culture', 'ru');
+      params.set('Encoding', 'utf-8');
+      params.set('SignatureValue', buildRobokassaTestPaymentSignature({
+        merchant, outSum: '10.00', invId, password1
+      }));
+      params.set('IsTest', '1');
+    } else {
+      const receipt = { items: [{
+        name: product.label.slice(0, 128), quantity: 1, sum: Number(product.amount),
+        payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
+      }] };
+      const receiptForSignature = setRobokassaReceiptParameter(params, JSON.stringify(receipt));
+      params.set('Culture', 'ru');
+      params.set('Encoding', 'utf-8');
+      const { successUrl2, failUrl2 } = setRobokassaRedirectParameters(params, {
+        forceTestMode, requestUrl: request.url, clientRef
+      });
+      const signature = buildRobokassaPaymentSignature({
+        merchant, outSum: product.amount, invId, receipt: receiptForSignature,
+        successUrl2, failUrl2, password1, clientRef
+      });
+      params.set('SignatureValue', signature);
+      params.set('Shp_ref', clientRef);
+    }
     confirmationUrl = 'https://auth.robokassa.ru/Merchant/Index.aspx?' + params.toString();
   }
 
@@ -1726,10 +1742,10 @@ async function productionTestBridge(request, env) {
     return json({ error: 'Invalid test order details' }, 400);
   }
   if (action === 'sign_result') {
-    if (amount !== product.amount) return json({ error: 'Test amount mismatch' }, 400);
+    if (amount !== '10.00') return json({ error: 'Test amount mismatch' }, 400);
     const password2 = robokassaPassword(env, 2, true);
     if (!password2) return json({ error: 'Test Password #2 is not configured in Production' }, 503);
-    const fields = { OutSum: product.amount, InvId: String(invId), Shp_ref: clientRef };
+    const fields = { OutSum: '10.00', InvId: String(invId) };
     return json({ ok: true, signature: robokassaResultSignature(fields.OutSum, fields.InvId, password2, fields) });
   }
   if (action !== 'sign_checkout') return json({ error: 'Unsupported bridge action' }, 400);
@@ -1738,22 +1754,14 @@ async function productionTestBridge(request, env) {
   if (!merchant || !password1) return json({ error: 'Test checkout credentials are not configured in Production' }, 503);
   const params = new URLSearchParams();
   params.set('MerchantLogin', merchant);
-  params.set('OutSum', product.amount);
+  params.set('OutSum', '10.00');
   params.set('InvId', String(invId));
-  params.set('Description', product.label);
-  const receipt = { items: [{
-    name: product.label.slice(0, 128), quantity: 1, sum: Number(product.amount),
-    payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
-  }] };
-  const receiptForSignature = setRobokassaReceiptParameter(params, JSON.stringify(receipt));
+  params.set('Description', 'Fital Pro - oplata uslugi');
   params.set('Culture', 'ru');
   params.set('Encoding', 'utf-8');
-  const signature = buildRobokassaPaymentSignature({
-    merchant, outSum: product.amount, invId, receipt: receiptForSignature,
-    password1, clientRef
-  });
-  params.set('SignatureValue', signature);
-  params.set('Shp_ref', clientRef);
+  params.set('SignatureValue', buildRobokassaTestPaymentSignature({
+    merchant, outSum: '10.00', invId, password1
+  }));
   params.set('IsTest', '1');
   return json({ ok: true, confirmation_url: 'https://auth.robokassa.ru/Merchant/Index.aspx?' + params.toString() });
 }
@@ -1833,7 +1841,12 @@ async function robokassaWebhook(request, env, options = {}) {
   }
 
   const suppliedRef = getField(values, 'Shp_ref');
-  if (!suppliedRef || suppliedRef !== order.client_ref) return plain('Order reference mismatch', 400);
+  if (Number(order.is_test) !== 1 && (!suppliedRef || suppliedRef !== order.client_ref)) {
+    return plain('Order reference mismatch', 400);
+  }
+  if (Number(order.is_test) === 1 && suppliedRef && suppliedRef !== order.client_ref) {
+    return plain('Order reference mismatch', 400);
+  }
   const paidAmount = Number(outSum);
   if (!Number.isFinite(paidAmount) || Math.abs(paidAmount - Number(order.amount)) > 0.001) {
     return plain('Payment amount mismatch', 400);
@@ -2124,17 +2137,17 @@ async function aiDataFlowDiagnostic(request, env) {
     const successUrl2 = encodeURIComponent(confirmation.searchParams.get('SuccessUrl2') || '');
     const failUrl2 = encodeURIComponent(confirmation.searchParams.get('FailUrl2') || '');
     const paymentSignature = confirmation.searchParams.get('SignatureValue') || '';
-    const expectedPaymentSignature = buildRobokassaPaymentSignature({
+    const expectedPaymentSignature = buildRobokassaTestPaymentSignature({
       merchant: 'FitalPro-CI',
       outSum,
       invId,
-      successUrl2,
-      failUrl2,
-      password1: testPassword1,
-      clientRef
+      password1: testPassword1
     });
-    if (!Number.isSafeInteger(invId) || invId < 1 || !sameHash(paymentSignature, expectedPaymentSignature) ||
-        confirmation.searchParams.get('Shp_ref') !== clientRef || confirmation.searchParams.get('IsTest') !== '1') {
+    if (!Number.isSafeInteger(invId) || invId < 1 || outSum !== '10.00' ||
+        !sameHash(paymentSignature, expectedPaymentSignature) ||
+        confirmation.searchParams.has('Shp_ref') || confirmation.searchParams.has('Receipt') ||
+        confirmation.searchParams.get('IsTest') !== '1' ||
+        confirmation.searchParams.get('Description') !== 'Fital Pro - oplata uslugi') {
       throw new Error('Тестовый checkout сформировал некорректную подпись или параметры Robokassa.');
     }
 
@@ -2155,8 +2168,7 @@ async function aiDataFlowDiagnostic(request, env) {
     stage = 'payment-webhook';
     const callbackFields = {
       OutSum: outSum,
-      InvId: String(invId),
-      Shp_ref: clientRef
+      InvId: String(invId)
     };
     callbackFields.SignatureValue = robokassaResultSignature(outSum, invId, testPassword2, callbackFields);
     const webhookResponse = await robokassaWebhook(new Request('https://fitalpro.internal/webhooks/robokassa', {
@@ -2653,12 +2665,11 @@ export default {
           // two isolated databases can independently allocate the same number.
           if (isProductionWorkerRequest(request)) {
             const testPassword1 = robokassaPassword(env, 1, true);
-            const returnedRef = getField(callbackFields, 'Shp_ref');
-            if (testPassword1 && /^[a-f0-9]{32}$/i.test(returnedRef) &&
+            if (testPassword1 &&
                 verifyRobokassaResultSignature(outSum, invId, testPassword1, callbackFields, receivedSignature)) {
               const previewReturn = new URL('https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev/');
               previewReturn.searchParams.set('payment', 'success');
-              previewReturn.searchParams.set('ref', returnedRef);
+              previewReturn.searchParams.set('id', String(invId));
               return Response.redirect(previewReturn.toString(), 303);
             }
           }
@@ -2675,16 +2686,17 @@ export default {
           if (password1 && verifyRobokassaResultSignature(outSum, invId, password1, callbackFields, receivedSignature)) {
             if (request.method === 'POST') {
               const suppliedRef = getField(callbackFields, 'Shp_ref');
-              if (!suppliedRef || suppliedRef !== order.client_ref) {
+              if (Number(order.is_test) !== 1 && (!suppliedRef || suppliedRef !== order.client_ref)) {
                 return plain('Order reference mismatch', 400);
               }
-              // Static assets accept the buyer's return as GET. Preserve a
-              // configured payment=fail marker and add the private order ref
-              // so the homepage can poll paymentStatus. Password #1 itself
-              // never changes payment or subscription state.
+              // Password #1 is only a browser return. It never activates payment.
               const redirectUrl = new URL(request.url);
               redirectUrl.pathname = '/';
-              redirectUrl.searchParams.set('ref', order.client_ref);
+              if (Number(order.is_test) === 1) {
+                redirectUrl.searchParams.set('id', String(order.inv_id));
+              } else {
+                redirectUrl.searchParams.set('ref', order.client_ref);
+              }
               return Response.redirect(redirectUrl.toString(), 303);
             }
             // A valid Password #1 GET is a browser redirect, not a notification.
