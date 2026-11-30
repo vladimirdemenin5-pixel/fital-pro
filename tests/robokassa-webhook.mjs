@@ -182,7 +182,6 @@ function callback(overrides = {}, signingPassword = password2) {
   const fields = {
     OutSum: '990.00',
     InvId: '42',
-    Shp_ref: order.client_ref,
     ...overrides
   };
   fields.SignatureValue = robokassaResultSignature(fields.OutSum, fields.InvId, signingPassword, fields);
@@ -345,7 +344,7 @@ const liveEnv = {
   ROBOKASSA_TEST_PASSWORD2: password2
 };
 liveEnv.DB.orders.set(42, { ...order, is_test: 0 });
-const liveCallback = await robokassaWebhook(callback({}, livePassword2), liveEnv);
+const liveCallback = await robokassaWebhook(callback({ Shp_ref: order.client_ref }, livePassword2), liveEnv);
 assert.equal(liveCallback.status, 200);
 assert.ok(liveEnv.DB.payments.has('robokassa-42'));
 assert.equal(liveEnv.DB.payments.has('robokassa-test-42'), false);
@@ -468,8 +467,12 @@ const checkoutCookie = (checkoutResponse.headers.get('set-cookie') || '').split(
 assert.match(checkoutCookie, /^fitalpro_checkout_[a-f0-9]+=[a-f0-9]+$/);
 const paymentUrl = new URL(checkoutPayload.confirmation_url);
 const invId = paymentUrl.searchParams.get('InvId');
-const clientRef = paymentUrl.searchParams.get('Shp_ref');
-assert.ok(invId && clientRef, 'checkout must retain the order ID and private client reference in the payment link');
+const clientRef = flowDb.orders.get(Number(invId))?.client_ref;
+assert.ok(invId && clientRef, 'the saved order must retain its internal client reference');
+assert.equal(paymentUrl.searchParams.has('Shp_ref'), false, 'the Robokassa test payment link must not send optional Shp parameters');
+assert.equal(paymentUrl.searchParams.has('Receipt'), false, 'the minimal test payment link must not send Receipt');
+assert.equal(paymentUrl.searchParams.get('OutSum'), '990.00', 'test checkout must use the selected tariff price');
+assert.equal(paymentUrl.searchParams.get('IsTest'), '1');
 
 const lockedPlanResponse = await worker.fetch(new Request('https://fitalpro.test/api/plan'), flowEnv);
 assert.equal(lockedPlanResponse.status, 403, 'full plan must remain locked before the payment notification');
@@ -480,8 +483,7 @@ assert.equal(flowDb.orders.get(Number(invId)).status, 'pending',
   'the order must still be pending immediately before the ResultURL callback');
 const rootCallbackFields = {
   OutSum: String(flowDb.orders.get(Number(invId)).amount),
-  InvId: String(invId),
-  Shp_ref: clientRef
+  InvId: String(invId)
 };
 rootCallbackFields.SignatureValue = robokassaResultSignature(
   rootCallbackFields.OutSum,
@@ -513,8 +515,7 @@ redirectDb.orders.set(78, {
 });
 const getResultFields = {
   OutSum: '990.00',
-  InvId: '78',
-  Shp_ref: getResultRef
+  InvId: '78'
 };
 getResultFields.SignatureValue = robokassaResultSignature(
   getResultFields.OutSum,
@@ -546,8 +547,7 @@ redirectDb.orders.set(79, {
 });
 const getBuyerFields = {
   OutSum: '990.00',
-  InvId: '79',
-  Shp_ref: getBuyerRef
+  InvId: '79'
 };
 getBuyerFields.SignatureValue = robokassaResultSignature(
   getBuyerFields.OutSum,
@@ -588,8 +588,7 @@ redirectDb.orders.set(77, {
 });
 const redirectFields = {
   OutSum: '990.00',
-  InvId: '77',
-  Shp_ref: redirectRef
+  InvId: '77'
 };
 redirectFields.SignatureValue = robokassaResultSignature(
   redirectFields.OutSum,
@@ -611,7 +610,8 @@ assert.equal(postBuyerRedirect.status, 303, 'Password #1 POST return must redire
 const buyerRedirectUrl = new URL(postBuyerRedirect.headers.get('location'));
 assert.equal(buyerRedirectUrl.pathname, '/');
 assert.equal(buyerRedirectUrl.searchParams.get('payment'), 'success');
-assert.equal(buyerRedirectUrl.searchParams.get('ref'), redirectRef);
+assert.equal(buyerRedirectUrl.searchParams.get('id'), '77');
+assert.equal(buyerRedirectUrl.searchParams.has('ref'), false);
 assert.equal(redirectDb.orders.get(77).status, 'pending',
   'SuccessURL signed with Password #1 must not mark the order paid');
 assert.equal(redirectDb.payments.size, paymentsBeforePostBuyer,
@@ -729,7 +729,7 @@ const productionBridgeEnv = {
   ROBOKASSA_TEST_PASSWORD1: 'bridge-password-1',
   ROBOKASSA_TEST_PASSWORD2: password2
 };
-const bridgeFields = { OutSum: '990.00', InvId: '42', Shp_ref: order.client_ref };
+const bridgeFields = { OutSum: '990.00', InvId: '42' };
 bridgeFields.SignatureValue = robokassaResultSignature(
   bridgeFields.OutSum, bridgeFields.InvId, password2, bridgeFields
 );
@@ -869,7 +869,7 @@ try {
     {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bridgeKey },
-      body: JSON.stringify({ action: 'sign_checkout', inv_id: 42, client_ref: bridgeClientRef, plan: 'Питание' })
+      body: JSON.stringify({ action: 'sign_checkout', inv_id: 42, client_ref: bridgeClientRef, plan: 'Питание', amount: '990.00' })
     }
   ), productionBridgeEnv);
   assert.equal(signerResponse.status, 200);
@@ -878,10 +878,12 @@ try {
   assert.equal(signedUrl.searchParams.get('IsTest'), '1');
   assert.equal(signedUrl.searchParams.get('MerchantLogin'), 'fitalpro-test');
   assert.equal(signedUrl.searchParams.get('OutSum'), '990.00');
-  assert.equal(signedUrl.searchParams.get('Shp_ref'), bridgeClientRef);
+  assert.equal(signedUrl.searchParams.has('Shp_ref'), false);
+  assert.equal(signedUrl.searchParams.has('Receipt'), false);
+  assert.equal(signedUrl.searchParams.get('Description'), 'Fital Pro - oplata uslugi');
 
   const buyerReturnFields = {
-    OutSum: '990.00', InvId: '42', Shp_ref: bridgeClientRef
+    OutSum: '990.00', InvId: '42'
   };
   buyerReturnFields.SignatureValue = robokassaResultSignature(
     buyerReturnFields.OutSum, buyerReturnFields.InvId, 'bridge-password-1', buyerReturnFields
@@ -895,7 +897,7 @@ try {
   assert.equal(previewReturn.pathname, '/');
   assert.equal(previewReturn.searchParams.get('payment'), 'success');
   assert.equal(previewReturn.searchParams.get('payment'), 'success');
-  assert.equal(previewReturn.searchParams.get('ref'), bridgeClientRef);
+  assert.equal(previewReturn.searchParams.get('id'), '42');
 
   // Robokassa may post the browser return to SuccessURL. A test order lives
   // only in Preview D1, so Production must validate Password #1 and redirect
@@ -910,7 +912,7 @@ try {
   assert.equal(previewPostReturn.hostname, 'fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev');
   assert.equal(previewPostReturn.pathname, '/');
   assert.equal(previewPostReturn.searchParams.get('payment'), 'success');
-  assert.equal(previewPostReturn.searchParams.get('ref'), bridgeClientRef);
+  assert.equal(previewPostReturn.searchParams.get('id'), '42');
 } finally {
   globalThis.fetch = originalFetch;
 }
