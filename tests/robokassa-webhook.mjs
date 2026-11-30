@@ -765,7 +765,7 @@ try {
   assert.match((await mismatchedBridgeKey.json()).error, /отклонил ключ/i);
   productionBridgeEnv.ROBOKASSA_TEST_ACCESS_KEY = configuredBridgeKey;
   const missingSecretResponse = await worker.fetch(new Request(
-    'https://fitalpro.test/internal/robokassa-test-bridge',
+    'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge',
     {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bridgeKey },
