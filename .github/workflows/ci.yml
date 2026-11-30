@@ -118,7 +118,7 @@ jobs:
           health="$(curl --fail --silent --show-error --retry 20 --retry-delay 5 --retry-all-errors --max-time 25 "$FITALPRO_WORKER_URL/health")"
           printf '%s' "$health" | node --input-type=module -e 'let s=""; for await (const c of process.stdin) s+=c; const d=JSON.parse(s); const p=d.preview_payment_config||{}; const state={ok:d.ok,ai:d.ai,db:d.db,groq:d.groq,preview_payment_config:p}; if (d.ok!==true || d.ai!==true || d.db!==true || p.mode!=="test" || p.credentials_via_production_bridge!==true) throw new Error("PR 63 Preview is not ready: "+JSON.stringify(state)); console.log("PASS: PR #63 is deployed to the isolated Preview Worker, test mode is active, and D1 schema is healthy.");'
       - name: Confirm Production is not deployed
-        run: echo "PR #63 deployment used wrangler preview only; no Production deploy or D1 migration was run."
+        run: 'echo "PR #63 deployment used wrangler preview only; no Production deploy or D1 migration was run."'
 
   verify:
     runs-on: ubuntu-latest
