@@ -1713,14 +1713,23 @@ async function callProductionTestBridge(accessKey, payload) {
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15000)
     });
-    const responseText = await response.text();
+    const contentType = response.headers.get('content-type') || '';
     let data = {};
-    try { data = JSON.parse(responseText); } catch {}
+    if (contentType.toLowerCase().includes('application/json')) {
+      data = await response.json().catch(() => ({}));
+    } else {
+      // A Cloudflare edge 404/1101 page is not the Worker JSON response.
+      // Keep only safe metadata; never expose or log the response body.
+      return {
+        ok: false,
+        code: 'bridge_non_json_response',
+        status: response.status,
+        content_type: clean(contentType, 100) || 'unknown'
+      };
+    }
     if (response.ok && data?.ok === true) return data;
     const code = clean(data?.code, 48) || (response.status === 401 ? 'invalid_access_key' : 'bridge_rejected');
-    const diagnostic = clean(data?.error || data?.message || responseText, 180);
-    console.error('Fital Pro Production test bridge rejected request:', response.status, code, diagnostic);
-    return { ok: false, code, status: response.status, diagnostic };
+    return { ok: false, code, status: response.status, content_type: clean(contentType, 100) };
   } catch (error) {
     console.error('Fital Pro Production test bridge request failed:', clean(error?.message, 160));
     return { ok: false, code: 'bridge_unreachable' };
@@ -1741,12 +1750,16 @@ function previewBridgeAuthorizationError(result) {
     return 'В Production Worker отсутствует секрет ROBOKASSA_TEST_ACCESS_KEY. Секреты не меняйте; требуется проверка привязки секрета к активной версии.';
   }
   if (result?.code === 'invalid_access_key') {
-    return 'Production-мост отклонил ключ тестирования (HTTP 401). Пароли Robokassa не подходят; секреты не меняйте.';
+    return 'Production-мост отклонил ключ доступа (HTTP 401). Пароли Robokassa не меняйте.';
   }
-  const diagnostic = clean(result?.diagnostic, 180);
-  return 'Production-мост отклонил запрос (HTTP ' + Number(result?.status || 0) + ', код: ' + clean(result?.code, 48) + ').' +
-    (diagnostic ? ' Ответ Worker: ' + diagnostic + '.' : '') +
-    ' Секреты не меняйте; требуется диагностика маршрута Worker.';
+  if (result?.code === 'bridge_non_json_response') {
+    return 'Production URL вернул не ответ Worker в JSON: HTTP ' + Number(result?.status || 0) +
+      ', Content-Type: ' + (clean(result?.content_type, 100) || 'не указан') +
+      '. Вероятен отказ маршрутизации/Cloudflare до обработчика Worker; секреты не меняйте.';
+  }
+  return 'Production-мост отклонил запрос: ' + (clean(result?.code, 48) || 'код не получен') +
+    ' (HTTP ' + Number(result?.status || 0) + '). Content-Type: ' +
+    (clean(result?.content_type, 100) || 'не указан') + '. Секреты не меняйте.';
 }
 
 async function productionTestBridge(request, env) {
