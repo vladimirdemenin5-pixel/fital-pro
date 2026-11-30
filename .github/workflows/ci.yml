@@ -68,6 +68,58 @@ jobs:
       - name: Preserve live AI quota during payment bridge verification
         run: echo "Live AI provider calls are intentionally excluded from PR CI; deterministic AI-to-D1-to-cabinet and Robokassa bridge regressions run in the test suite."
 
+  pr63-preview-robokassa-flow:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 63 && github.event.pull_request.head.ref == 'fix/robokassa-test-reference-flow' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: verify
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout PR #63 source
+        uses: actions/checkout@v5
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install Wrangler
+        run: npm install --no-audit --no-fund
+      - name: Verify the Preview D1 configuration is isolated
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const worker = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
+          const migrations = JSON.parse(readFileSync('wrangler.preview-migrations.jsonc', 'utf8'));
+          const prod = worker.d1_databases?.find(x => x.binding === 'DB');
+          const preview = worker.previews?.d1_databases?.find(x => x.binding === 'DB');
+          const migration = migrations.d1_databases?.find(x => x.binding === 'PREVIEW_DB');
+          if (prod?.database_id !== 'd2bdb339-bc7b-420e-be7f-0496ce46a09b') throw new Error('Production D1 configuration changed.');
+          if (preview?.database_id !== '54bd4cbb-f267-4c1e-af16-cdc9b24953c1' || preview.database_name !== 'fital-pro-preview-db') throw new Error('Preview is not bound to the isolated D1.');
+          if (migration?.database_id !== preview.database_id || migration.database_name !== preview.database_name) throw new Error('Preview migration target does not match Preview D1.');
+          if (preview.database_id === prod.database_id) throw new Error('Preview and Production must never share D1.');
+          console.log('PASS: PR #63 Preview and migrations point only to fital-pro-preview-db; Production D1 remains fital-pro-db.');
+          NODE
+      - name: Publish PR #63 to the existing Robokassa callback Preview Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "Cloudflare Preview deployment credentials are not configured in GitHub Actions." >&2
+            exit 1
+          fi
+          npx wrangler preview --worker-name red-waterfall-2af8 --name fix-robokassa-preview-bridge-diagnostics --message "Fital Pro PR 63 Robokassa reference test flow" --json | tee "$RUNNER_TEMP/fitalpro-pr63-preview-deploy.json"
+      - name: Verify the deployed Preview Worker and isolated D1
+        env:
+          FITALPRO_WORKER_URL: https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev
+        run: |
+          set -euo pipefail
+          health="$(curl --fail --silent --show-error --retry 20 --retry-delay 5 --retry-all-errors --max-time 25 "$FITALPRO_WORKER_URL/health")"
+          printf '%s' "$health" | node --input-type=module -e 'let s=""; for await (const c of process.stdin) s+=c; const d=JSON.parse(s); const p=d.preview_payment_config||{}; const state={ok:d.ok,ai:d.ai,db:d.db,groq:d.groq,preview_payment_config:p}; if (d.ok!==true || d.ai!==true || d.db!==true || p.mode!=="test" || p.credentials_via_production_bridge!==true) throw new Error("PR 63 Preview is not ready: "+JSON.stringify(state)); console.log("PASS: PR #63 is deployed to the isolated Preview Worker, test mode is active, and D1 schema is healthy.");'
+      - name: Confirm Production is not deployed
+        run: echo "PR #63 deployment used wrangler preview only; no Production deploy or D1 migration was run."
+
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20
