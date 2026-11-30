@@ -1581,9 +1581,20 @@ async function aiPlanDiagnostic(request, env) {
 
 async function testProductionBridge(request, env) {
   const suppliedKey = clean(request.headers.get('X-Fital-Test-Key'), 256);
-  if (!suppliedKey || env?.FITALPRO_PREVIEW_CI !== '1' ||
+  if (!suppliedKey) {
+    return json({
+      ok: false,
+      code: 'test_access_key_required',
+      error: 'Введите ключ доступа к тестированию.'
+    }, 400);
+  }
+  if (env?.FITALPRO_PREVIEW_CI !== '1' ||
       env?.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE !== '1') {
-    return json({ error: 'Тестовый мост недоступен в этой среде.' }, 404);
+    return json({
+      ok: false,
+      code: 'preview_bridge_not_configured',
+      error: 'Этот Preview Worker не настроен для защищённой проверки Production-моста. Заказы и оплата не создавались.'
+    }, 503);
   }
   const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
   if (!authorized.ok) {
