@@ -1686,10 +1686,14 @@ async function callProductionTestBridge(accessKey, payload) {
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15000)
     });
-    const data = await response.json().catch(() => ({}));
+    const responseText = await response.text();
+    let data = {};
+    try { data = JSON.parse(responseText); } catch {}
     if (response.ok && data?.ok === true) return data;
     const code = clean(data?.code, 48) || (response.status === 401 ? 'invalid_access_key' : 'bridge_rejected');
-    return { ok: false, code, status: response.status };
+    const diagnostic = clean(data?.error || data?.message || responseText, 180);
+    console.error('Fital Pro Production test bridge rejected request:', response.status, code, diagnostic);
+    return { ok: false, code, status: response.status, diagnostic };
   } catch (error) {
     console.error('Fital Pro Production test bridge request failed:', clean(error?.message, 160));
     return { ok: false, code: 'bridge_unreachable' };
@@ -1712,7 +1716,10 @@ function previewBridgeAuthorizationError(result) {
   if (result?.code === 'invalid_access_key') {
     return 'Production-мост отклонил ключ тестирования (HTTP 401). Пароли Robokassa не подходят; секреты не меняйте.';
   }
-  return 'Production-мост отклонил запрос (HTTP ' + Number(result?.status || 0) + ', код: ' + clean(result?.code, 48) + '). Секреты не меняйте; требуется диагностика ответа Worker.';
+  const diagnostic = clean(result?.diagnostic, 180);
+  return 'Production-мост отклонил запрос (HTTP ' + Number(result?.status || 0) + ', код: ' + clean(result?.code, 48) + ').' +
+    (diagnostic ? ' Ответ Worker: ' + diagnostic + '.' : '') +
+    ' Секреты не меняйте; требуется диагностика маршрута Worker.';
 }
 
 async function productionTestBridge(request, env) {
