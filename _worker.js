@@ -1579,6 +1579,33 @@ async function aiPlanDiagnostic(request, env) {
   });
 }
 
+async function testProductionBridge(request, env) {
+  const suppliedKey = clean(request.headers.get('X-Fital-Test-Key'), 256);
+  if (!suppliedKey || env?.FITALPRO_PREVIEW_CI !== '1' ||
+      env?.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE !== '1') {
+    return json({ error: 'Тестовый мост недоступен в этой среде.' }, 404);
+  }
+  const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
+  if (!authorized.ok) {
+    const status = ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production',
+      'bridge_wrong_method', 'bridge_rejected'].includes(authorized.code) ? 503 : 401;
+    return json({
+      ok: false,
+      code: authorized.code || 'bridge_rejected',
+      upstream_status: Number(authorized.status || 0),
+      error: previewBridgeAuthorizationError(authorized)
+    }, status);
+  }
+  return json({
+    ok: true,
+    bridge: 'reachable',
+    payment_created: false,
+    ai_called: false,
+    d1_written: false,
+    message: 'Связь с Production-мостом подтверждена. Заказ, платёж и записи в D1 не создавались; ИИ не вызывался.'
+  });
+}
+
 async function testCheckout(request, env) {
   const suppliedKey = clean(request.headers.get('X-Fital-Test-Key'), 256);
   if (!suppliedKey || env?.FITALPRO_PREVIEW_CI !== '1') {
@@ -2647,7 +2674,7 @@ export default {
     const url = new URL(request.url);
     try {
       const previewDiagnosticPath = ['/api/ai-diagnostic', '/api/ai-data-flow-diagnostic'].includes(url.pathname);
-      const previewTestPath = ['/api/checkout-test', '/api/checkout-test/complete'].includes(url.pathname);
+      const previewTestPath = ['/api/checkout-test', '/api/checkout-test/complete', '/api/checkout-test/bridge-check'].includes(url.pathname);
       const previewWebhookPath = ['/webhooks/robokassa', '/internal/robokassa-test-callback', '/'].includes(url.pathname) &&
         ['GET', 'POST'].includes(request.method);
       const canonicalProductionBridgePath = url.pathname === '/internal/robokassa-test-bridge' &&
@@ -2739,6 +2766,7 @@ export default {
       }
       if (url.pathname === '/api/ai-diagnostic' && request.method === 'POST') return await aiPlanDiagnostic(request, env);
       if (url.pathname === '/api/ai-data-flow-diagnostic' && request.method === 'POST') return await aiDataFlowDiagnostic(request, env);
+      if (url.pathname === '/api/checkout-test/bridge-check' && request.method === 'POST') return await testProductionBridge(request, env);
       if (url.pathname === '/api/checkout-test' && request.method === 'POST') return await testCheckout(request, env);
       if (url.pathname === '/api/checkout-test/complete' && request.method === 'POST') return await completeTestCheckout(request, env);
       if (url.pathname === '/api/checkout' && request.method === 'POST') return await checkout(request, env);
