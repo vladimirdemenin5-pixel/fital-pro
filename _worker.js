@@ -1581,7 +1581,7 @@ async function aiPlanDiagnostic(request, env) {
 
 async function testProductionBridge(request, env) {
   if (request.method !== 'POST') {
-    return json({ ok: false, code: 'bridge_wrong_method', error: 'Используйте POST для проверки Production-моста.' }, 405, { Allow: 'POST' });
+    return json({ ok: false, code: 'bridge_wrong_method', error: 'Используйте POST для проверки Production-моста.' }, 405);
   }
   const suppliedKey = clean(request.headers.get('X-Fital-Test-Key'), 256);
   if (!suppliedKey) {
