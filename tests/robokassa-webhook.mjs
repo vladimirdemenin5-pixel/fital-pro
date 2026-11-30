@@ -766,6 +766,21 @@ try {
     headers: { 'content-type': 'application/json', 'X-Fital-Test-Key': bridgeKey },
     body: '{}'
   });
+  const paymentCountBeforeBridgeCheck = previewBridgeDb.payments.size;
+  const subscriptionCountBeforeBridgeCheck = previewBridgeDb.subscriptions.size;
+  const bridgeCheck = await worker.fetch(new Request('https://fitalpro.test/api/checkout-test/bridge-check', {
+    method: 'POST',
+    headers: { 'X-Fital-Test-Key': bridgeKey }
+  }), previewBridgeEnv);
+  assert.equal(bridgeCheck.status, 200);
+  const bridgeCheckPayload = await bridgeCheck.json();
+  assert.equal(bridgeCheckPayload.ok, true);
+  assert.equal(bridgeCheckPayload.payment_created, false);
+  assert.equal(bridgeCheckPayload.ai_called, false);
+  assert.equal(bridgeCheckPayload.d1_written, false);
+  assert.equal(previewBridgeDb.payments.size, paymentCountBeforeBridgeCheck);
+  assert.equal(previewBridgeDb.subscriptions.size, subscriptionCountBeforeBridgeCheck);
+
   const configuredBridgeKey = productionBridgeEnv.ROBOKASSA_TEST_ACCESS_KEY;
   productionBridgeEnv.ROBOKASSA_TEST_ACCESS_KEY = 'different-key';
   const mismatchedBridgeKey = await worker.fetch(checkoutAuthRequest(), previewBridgeEnv);
