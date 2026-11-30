@@ -1695,13 +1695,15 @@ function previewBridgeAuthorizationError(result) {
 }
 
 async function productionTestBridge(request, env) {
-  // Preview deployments may inherit FITALPRO_PREVIEW_CI in ways that are not
-  // reflected by the local Wrangler test environment. Bind this privileged
-  // endpoint to the canonical Production hostname instead: Preview aliases
-  // remain denied, while the Production bridge cannot be accidentally hidden
-  // by a Preview-only environment flag.
-  if (request.method !== 'POST' || !isProductionWorkerRequest(request)) {
-    return json({ error: 'Not found' }, 404);
+  // The bridge is available only on the existing Production Worker, identified
+  // by its immutable live-mode setting. Do not rely on request.url hostname:
+  // Worker-to-Worker fetches can be presented through an internal host alias.
+  // Preview deployments always set ROBOKASSA_IS_TEST=1 and remain denied.
+  if (request.method !== 'POST') {
+    return json({ ok: false, code: 'bridge_wrong_method' }, 404);
+  }
+  if (env?.ROBOKASSA_IS_TEST !== '0') {
+    return json({ ok: false, code: 'bridge_not_production' }, 404);
   }
   const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
   const authorization = request.headers.get('authorization') || '';
