@@ -1763,18 +1763,18 @@ async function callProductionTestBridge(accessKey, payload, env) {
   const key = clean(accessKey, 256);
   if (!key) return { ok: false };
   try {
-    const bridgeRequest = new Request(PRODUCTION_TEST_BRIDGE_URL, {
+    const bridgeRequest = {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15000)
-    });
+    };
     // Worker Previews cannot reliably reach another Worker on workers.dev
     // through global fetch. This Preview-only service binding targets the
     // deployed Production Worker directly and leaves Production config intact.
     const response = env?.PRODUCTION_ROBOKASSA_BRIDGE
-      ? await env.PRODUCTION_ROBOKASSA_BRIDGE.fetch(bridgeRequest)
-      : await fetch(bridgeRequest);
+      ? await env.PRODUCTION_ROBOKASSA_BRIDGE.fetch(new Request(PRODUCTION_TEST_BRIDGE_URL, bridgeRequest))
+      : await fetch(PRODUCTION_TEST_BRIDGE_URL, bridgeRequest);
     const contentType = response.headers.get('content-type') || '';
     let data = {};
     if (contentType.toLowerCase().includes('application/json')) {
