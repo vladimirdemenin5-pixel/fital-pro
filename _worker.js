@@ -1429,7 +1429,7 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
   if (previewBridge) {
     const bridgeResponse = await callProductionTestBridge(bridgeAccessKey, {
       action: 'sign_checkout', inv_id: invId, client_ref: clientRef, plan: planKey, amount: checkoutAmount
-    });
+    }, env);
     if (!bridgeResponse.ok || !bridgeResponse.confirmation_url) {
       console.error('Fital Pro Preview could not obtain a Robokassa test URL:', clean(bridgeResponse.error, 180));
       return json({ error: 'Не удалось подготовить тестовую ссылку Robokassa через защищённый Production-мост. Заказ сохранён без оплаты; повторите попытку позже.' }, 503);
@@ -1720,7 +1720,7 @@ async function completeTestCheckout(request, env) {
     const signedResult = await callProductionTestBridge(suppliedKey, {
       action: 'sign_result', inv_id: Number(order.inv_id), client_ref: order.client_ref,
       plan: order.plan, amount: String(order.amount)
-    });
+    }, env);
     if (!signedResult.ok || !signedResult.signature) {
       return json({ error: 'Production не смог подписать внутреннее тестовое уведомление.' }, 503);
     }
