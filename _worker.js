@@ -503,22 +503,46 @@ function buildSynchronizedMealText(day, mealKey) {
   };
 }
 
+function explicitAllergyMatches(text, foodId) {
+  const value = clean(text, 700).toLowerCase();
+  if (!/(аллерг|алерги)/i.test(value)) return false;
+  const rules = [
+    [/орех|миндал|грецк|арахис/, ['almonds','walnuts','peanut_butter']],
+    [/яйц|омлет/, ['egg_raw']],
+    [/соя|тофу|соев/, ['tofu']],
+    [/молок|молоч|лактоз/, ['greek_yogurt','cottage_cheese','milk_2pct','cheddar']],
+    [/рыб|морепродукт/, ['salmon_raw','cod_raw']],
+    [/глютен|пшениц|целиак/, ['oats_dry','pasta_dry','wholegrain_bread']]
+  ];
+  return rules.some(([pattern, ids]) => pattern.test(value) && ids.includes(foodId));
+}
+
 function foodAllowedByPreferences(foodId, profile) {
-  // Only an explicitly selected diet type changes ingredient eligibility.
-  // Free-text preferences are guidance for the AI, not hidden hard exclusions.
+  // Only explicit diet modes and clearly stated allergies are hard constraints.
+  // Ordinary likes/dislikes and legacy exclusion checkboxes are not.
   const diet = NUTRITION_CONFIG.diets.includes(profile?.diet) ? profile.diet : 'classic';
   const blocked = new Set();
   if (diet === 'vegetarian') ['chicken_raw','turkey_raw','salmon_raw','cod_raw'].forEach(id => blocked.add(id));
   if (diet === 'pescatarian') ['chicken_raw','turkey_raw'].forEach(id => blocked.add(id));
   if (diet === 'gluten_free') ['oats_dry','pasta_dry','wholegrain_bread'].forEach(id => blocked.add(id));
   if (diet === 'lactose_free') ['greek_yogurt','cottage_cheese','milk_2pct','cheddar'].forEach(id => blocked.add(id));
-  return !blocked.has(foodId);
+  return !blocked.has(foodId) && !explicitAllergyMatches(profile?.preferences, foodId);
 }
 
-function mealTextAllowedByPreferences() {
-  // Keep the validator hook for compatibility, but never reject dish text
-  // because of ordinary preference wording or legacy exclusion flags.
-  return true;
+function mealTextAllowedByPreferences(value, profile) {
+  const text = String(value || '').toLowerCase();
+  if (!/(аллерг|алерги)/i.test(clean(profile?.preferences, 700))) return true;
+  const rules = [
+    [/орех|миндал|грецк|арахис/, /орех|миндал|арахис/],
+    [/яйц|омлет/, /яйц|омлет/],
+    [/соя|тофу|соев/, /соя|тофу|соев/],
+    [/молок|молоч|лактоз/, /молок|молоч|лактоз/],
+    [/рыб|морепродукт/, /рыб|морепродукт/],
+    [/глютен|пшениц|целиак/, /глютен|пшениц/]
+  ];
+  return !rules.some(([allergy, ingredient]) =>
+    allergy.test(clean(profile?.preferences, 700)) && ingredient.test(text)
+  );
 }
 
 function rebalanceDayNutrition(day, targets, profile) {
