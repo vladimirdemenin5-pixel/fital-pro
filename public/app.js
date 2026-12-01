@@ -3,6 +3,8 @@ const TOKEN_KEY = 'fitalpro_access_token';
 const REF_KEY = 'fitalpro_payment_ref';
 const prices = { 'Питание': '990 ₽', 'PRO': '1 990 ₽', 'Premium': '3 990 ₽' };
 let selectedPlan = 'PRO';
+let userSelectedPlan = false;
+let activeSubscriptionPlan = '';
 let checkoutData = null;
 let intakeRevision = 0;
 
@@ -60,12 +62,22 @@ function invalidateCheckout(showMessage = true) {
   return intakeRevision;
 }
 
-function choosePlan(plan) {
+function syncIntakeActionLabel() {
+  const button = $('#generateButton');
+  if (!button) return;
+  button.innerHTML = activeSubscriptionPlan && selectedPlan === activeSubscriptionPlan
+    ? 'Обновить план по анкете без повторной оплаты <span>↻</span>'
+    : 'Создать мой персональный план <span>↗</span>';
+}
+
+function choosePlan(plan, userInitiated = false) {
   if (!prices[plan]) return;
+  if (userInitiated) userSelectedPlan = true;
   if (selectedPlan !== plan) invalidateCheckout();
   selectedPlan = plan;
   syncTrainingFields($('#intakeForm'), plan);
   $('#selectedPlanLabel').textContent = plan;
+  syncIntakeActionLabel();
   document.querySelectorAll('[data-card-plan]').forEach(function (card) {
     card.classList.toggle('selected', card.getAttribute('data-card-plan') === plan);
   });
@@ -73,7 +85,7 @@ function choosePlan(plan) {
 
 document.querySelectorAll('[data-plan]').forEach(function (button) {
   button.addEventListener('click', function () {
-    choosePlan(button.getAttribute('data-plan'));
+    choosePlan(button.getAttribute('data-plan'), true);
     $('#questionnaire').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 });
@@ -92,8 +104,8 @@ $('#intakeForm').addEventListener('submit', async function (event) {
   button.disabled = true;
   button.textContent = 'Считаем персональный план…';
   const fields = new FormData(form);
-  const requestPlan = selectedPlan;
-  const requestRevision = invalidateCheckout(false);
+  let requestPlan = selectedPlan;
+  let requestRevision = invalidateCheckout(false);
   const profile = {
     name: fields.get('name'),
     sex: fields.get('sex'),
@@ -109,6 +121,48 @@ $('#intakeForm').addEventListener('submit', async function (event) {
     exclusions: fields.getAll('exclusions')
   };
   try {
+    // An active member who submits the questionnaire for the already-paid tariff
+    // must regenerate the saved plan, not create a second pending order/payment.
+    const accessToken = localStorage.getItem(TOKEN_KEY);
+    if (accessToken) {
+      try {
+        const member = await api('/api/me');
+        const activePlan = member.subscription?.plan;
+        if (prices[activePlan]) {
+          activeSubscriptionPlan = activePlan;
+          if (!userSelectedPlan) {
+            choosePlan(activePlan);
+            requestPlan = activePlan;
+            requestRevision = intakeRevision;
+          }
+          if (requestPlan === activePlan) {
+            const updated = await api('/api/profile', {
+              method: 'POST',
+              body: JSON.stringify(profile)
+            });
+            if (requestRevision !== intakeRevision) {
+              errorBox.textContent = 'Анкета изменилась во время пересборки. Повторите обновление плана.';
+              return;
+            }
+            renderFullPlan(updated.plan);
+            $('#account').classList.remove('is-hidden');
+            $('#profileMessage').textContent = 'Анкета сохранена. План обновлён в рамках активного тарифа ' + activePlan + '. Повторная оплата не требуется.';
+            showToast('Персональный план обновлён без повторной оплаты.');
+            $('#account').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return;
+          }
+        }
+      } catch (memberError) {
+        if (memberError.status === 401 || memberError.status === 403) {
+          localStorage.removeItem(TOKEN_KEY);
+          activeSubscriptionPlan = '';
+          syncIntakeActionLabel();
+        } else {
+          throw memberError;
+        }
+      }
+    }
+
     const generatedCheckout = await api('/api/checkout', {
       method: 'POST',
       body: JSON.stringify({ plan: requestPlan, contact: fields.get('contact'), profile: profile, pd_consent: fields.get('pd_consent') === 'on', offer_accepted: fields.get('offer_accepted') === 'on' })
@@ -157,7 +211,7 @@ $('#intakeForm').addEventListener('submit', async function (event) {
     if (requestRevision === intakeRevision) errorBox.textContent = error.message;
   } finally {
     button.disabled = false;
-    button.innerHTML = 'Создать мой персональный план <span>↗</span>';
+    syncIntakeActionLabel();
   }
 });
 
@@ -383,7 +437,9 @@ async function loadAccount() {
     const subscription = me.subscription || {};
     // Keep the public questionnaire's selected tariff aligned with the member's active subscription.
     // A customer can still choose another tariff explicitly from the tariff cards.
-    if (prices[subscription.plan]) choosePlan(subscription.plan);
+    activeSubscriptionPlan = prices[subscription.plan] ? subscription.plan : '';
+    if (activeSubscriptionPlan && !userSelectedPlan) choosePlan(activeSubscriptionPlan);
+    syncIntakeActionLabel();
     syncTrainingFields($('#profileUpdateForm'), subscription.plan);
     $('#accountPlanName').textContent = 'Тариф ' + (subscription.plan || 'Fital Pro');
     $('#accountExpiry').textContent = subscription.expires_at
