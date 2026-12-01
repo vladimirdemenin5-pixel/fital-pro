@@ -135,6 +135,15 @@ jobs:
           }
           console.log('PASS: The Preview Worker reached the existing Production bridge through its service binding. Production returned the expected no-key authorization challenge; no payment, AI call, or D1 write occurred.');
           NODE
+      - name: Read-only audit of Robokassa test order #1 in isolated Preview D1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          # Read only: query the existing Preview database using its dedicated config.
+          # Never select customer contact, profile JSON, access tokens, or full meal plans.
+          npx wrangler d1 execute fital-pro-preview-db --remote --config wrangler.preview-migrations.jsonc --command "SELECT o.inv_id, o.plan, o.amount, o.status AS order_status, o.is_test, (SELECT p.status FROM payments p WHERE p.id='robokassa-test-' || o.inv_id LIMIT 1) AS payment_status, (SELECT s.status FROM subscriptions s WHERE s.payment_id='robokassa-test-' || o.inv_id LIMIT 1) AS subscription_status, (SELECT COUNT(*) FROM profiles p JOIN subscriptions s ON s.access_token=p.access_token WHERE s.payment_id='robokassa-test-' || o.inv_id) AS profile_rows, (SELECT COUNT(*) FROM weekly_plans w JOIN subscriptions s ON s.access_token=w.access_token WHERE s.payment_id='robokassa-test-' || o.inv_id) AS weekly_plan_rows FROM pending_orders o WHERE o.inv_id=1;" --json
       - name: Read-only probe of the existing Production bridge route (no key, no payment)
         env:
           PRODUCTION_WORKER_URL: https://red-waterfall-2af8.vladimirdemenin5.workers.dev
