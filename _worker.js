@@ -1584,19 +1584,32 @@ async function testProductionBridge(request, env) {
     return json({ ok: false, code: 'bridge_wrong_method', error: 'Используйте POST для проверки Production-моста.' }, 405);
   }
   const suppliedKey = clean(request.headers.get('X-Fital-Test-Key'), 256);
-  if (!suppliedKey) {
-    return json({
-      ok: false,
-      code: 'test_access_key_required',
-      error: 'Введите ключ доступа к тестированию.'
-    }, 400);
-  }
   if (env?.FITALPRO_PREVIEW_CI !== '1' ||
       env?.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE !== '1') {
     return json({
       ok: false,
       code: 'preview_bridge_not_configured',
       error: 'Этот Preview Worker не настроен для защищённой проверки Production-моста. Заказы и оплата не создавались.'
+    }, 503);
+  }
+  if (!suppliedKey) {
+    const transport = await callProductionTestBridge('', { action: 'authorize' }, env);
+    if (transport.code === 'invalid_access_key' && Number(transport.status) === 401) {
+      return json({
+        ok: true,
+        bridge: 'reachable',
+        authentication: 'challenge_received',
+        payment_created: false,
+        d1_written: false,
+        ai_called: false,
+        message: 'Preview Worker успешно достиг Production-моста через Service Binding. Production вернул ожидаемый отказ без ключа; заказ и платёж не создавались.'
+      });
+    }
+    return json({
+      ok: false,
+      code: transport.code || 'bridge_transport_unverified',
+      upstream_status: Number(transport.status || 0),
+      error: 'Preview Worker не получил ожидаемый JSON-ответ от Production-моста.'
     }, 503);
   }
   const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' }, env);
@@ -1761,11 +1774,15 @@ const PREVIEW_ROBOKASSA_CALLBACK_URL = 'https://fix-robokassa-preview-bridge-dia
 
 async function callProductionTestBridge(accessKey, payload, env) {
   const key = clean(accessKey, 256);
-  if (!key) return { ok: false };
+  // An empty key is allowed only for a read-only authorize challenge. It lets
+  // Preview prove transport reachability without exposing or using credentials.
+  if (!key && payload?.action !== 'authorize') return { ok: false };
   try {
+    const headers = { 'content-type': 'application/json' };
+    if (key) headers.authorization = 'Bearer ' + key;
     const bridgeRequest = {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
+      headers,
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15000)
     };
