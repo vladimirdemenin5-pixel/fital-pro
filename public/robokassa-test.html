@@ -165,7 +165,7 @@
         if (!response.ok || !data.ok || data.simulated !== true) {
           throw new Error(data.error || 'Не удалось завершить внутреннюю проверку.');
         }
-        await checkPayment(activeClientRef);
+        await checkPayment({ ref: activeClientRef });
       } catch (error) {
         say(error.message || 'Ошибка внутренней проверки тестового заказа.');
         simulateButton.disabled = false;
