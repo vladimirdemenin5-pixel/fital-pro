@@ -47,12 +47,6 @@ function setRobokassaReceiptParameter(params, receiptJson) {
   return encodedReceipt;
 }
 
-function buildRobokassaTestPaymentSignature({ merchant, outSum, invId, password1 }) {
-  // Reference test flow: MerchantLogin:OutSum:InvId:Password #1.
-  // No Receipt, SuccessUrl2/FailUrl2 or Shp_* parameters are sent in this path.
-  return md5([merchant, outSum, invId, password1].join(':'));
-}
-
 function buildRobokassaPaymentSignature({ merchant, outSum, invId, receipt = '', successUrl2, failUrl2, password1, clientRef }) {
   // Include only modifiers actually sent to Robokassa, in its documented order.
   // Empty StepByStep/ResultUrl2 slots must not add extra separators to SignatureValue.
@@ -1900,7 +1894,7 @@ async function productionTestBridge(request, env) {
   params.set('Encoding', 'utf-8');
   params.set('SignatureValue', buildRobokassaPaymentSignature({
     merchant, outSum: amount, invId, receipt: receiptForSignature, password1, clientRef
-  }));
+  }).toUpperCase());
   params.set('Shp_ref', clientRef);
   params.set('IsTest', '1');
   return json({ ok: true, confirmation_url: 'https://auth.robokassa.ru/Merchant/Index.aspx?' + params.toString() });
