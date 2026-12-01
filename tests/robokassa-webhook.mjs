@@ -809,7 +809,7 @@ let callbackBridgeCalls = 0;
 let productionBridgeCalls = 0;
 globalThis.fetch = async (input, init) => {
   const target = String(input);
-  if (target === 'https://fix-robokassa-test-reference-flow-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback') {
+  if (target === 'https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback') {
     callbackBridgeCalls++;
     return worker.fetch(new Request(input, init), previewBridgeEnv);
   }
