@@ -68,7 +68,7 @@
       <p><strong>Тестовый заказ создан.</strong> Выберите, что проверить дальше:</p>
       <button id="simulate" type="button">Проверить выдачу доступа без карты</button>
       <button id="openRobokassa" type="button">Открыть страницу Robokassa</button>
-      <p id="simulationNote">Проверка без карты имитирует подписанное тестовое уведомление на стороне Fital Pro. Она проверяет webhook, D1, подписку и личный кабинет, но не является оплатой или подтверждением от Robokassa. Списание денег не производится.</p>
+      <p id="simulationNote">Внутреннее восстановление использует подписанное тестовое уведомление и проверяет webhook, D1, подписку и личный кабинет. Оно не является подтверждением Robokassa и не создаёт новую оплату.</p>
     </section>
     <div id="message" role="status" aria-live="polite">Тестовая страница не отображается в основном меню сайта.</div>
     <p class="note">Не вводите здесь рабочие пароли Robokassa. Ключ тестирования не сохраняется в браузере и не передаётся в адресной строке.</p>
@@ -100,7 +100,11 @@
           const response = await fetch('/api/payment-status?' + statusQuery, { credentials: 'same-origin', cache: 'no-store' });
           const data = await response.json();
           if (data.status === 'active' && data.access_token) {
-            say('УСПЕШНО: внутреннее тестовое уведомление прошло через /webhooks/robokassa. Подписка, профиль и персональный план сохранены в D1; доступ активирован. Это не подтверждение оплаты со стороны Robokassa. Токен не выводится на страницу.');
+            // Use the same cabinet token storage as the main application, then
+            // open the real account page. Never render the token in the page.
+            localStorage.setItem('fitalpro_access_token', data.access_token);
+            say('УСПЕШНО: подписка, профиль и персональный план сохранены. Открываю личный кабинет…');
+            location.replace('/');
             return;
           }
           if (data.status === 'processing') say('Уведомление принято. Завершается сохранение профиля и плана…');
@@ -110,10 +114,23 @@
       say('Пока нет подтверждённого доступа. Не повторяйте оплату. Заказ можно проверить повторно — webhook Robokassa может прийти с задержкой.');
     }
 
-    if (params.get('payment') === 'success' && (params.get('ref') || params.get('id'))) {
+    const resumeRef = params.get('resume') || '';
+    if (/^[a-f0-9]{32}$/i.test(resumeRef)) {
+      // Resume the already-created Preview order without generating another
+      // order or opening another Robokassa payment.
+      activeClientRef = resumeRef;
+      Array.from(form.children).forEach(element => {
+        const keep = element.id === 'testKey' || element.id === 'bridgeCheck' || element.htmlFor === 'testKey';
+        if (!keep) element.hidden = true;
+      });
+      testActions.hidden = false;
+      openRobokassaButton.hidden = true;
+      simulateButton.textContent = 'Восстановить доступ по существующему заказу';
+      say('Найден существующий тестовый заказ. Введите прежний ключ тестирования и нажмите «Восстановить доступ». Новая оплата и новый заказ не создаются.');
+    } else if (params.get('payment') === 'success' && (params.get('ref') || params.get('id'))) {
       checkPayment({ ref: params.get('ref'), id: params.get('id') });
     } else if (params.get('payment') === 'fail') {
-      say('Robokassa вернула неуспешную тестовую оплату. Рабочий режим не затронут. Можно вернуться к форме и повторить тест.');
+      say('Robokassa вернула неуспешную тестовую оплату. Рабочий режим не затронут. Не повторяйте оплату; проверьте статус существующего заказа.');
     }
 
     bridgeCheckButton.addEventListener('click', async () => {
