@@ -1469,6 +1469,8 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
       aiProviders: plan.aiProviders || [],
       calories: plan.calories,
       protein: plan.protein,
+      fat: plan.fat,
+      carbs: plan.carbs,
       firstDay: plan.week[0],
       trainingIncluded: plan.trainingIncluded,
       durationDays: plan.durationDays
