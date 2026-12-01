@@ -216,7 +216,7 @@ async function status() {
 }
 
 const malformedReference = await paymentStatus(new Request(
-  'https://fitalpro.test/api/payment-status?ref=not-a-128-bit-reference'
+  'https://fitalpro.test/api/payment-status?ref=not-a-uuid-reference'
 ), env);
 assert.equal(malformedReference.status, 400, 'payment recovery must reject malformed references');
 
@@ -254,7 +254,7 @@ assert.equal(payload.status, 'active');
 assert.ok(payload.access_token, 'access token is released only after profile and plan are stored');
 const originalToken = payload.access_token;
 
-// A paid customer can recover access with the unguessable 128-bit order reference
+// A paid customer can recover access with the unguessable UUIDv4 order reference (122 random bits)
 // even if the browser's HttpOnly checkout cookie was cleared.
 const referenceRecovery = await paymentStatus(new Request(
   'https://fitalpro.test/api/payment-status?ref=' + order.client_ref
