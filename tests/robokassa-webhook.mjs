@@ -652,7 +652,8 @@ redirectDb.orders.set(77, {
 });
 const redirectFields = {
   OutSum: '990.00',
-  InvId: '77'
+  InvId: '77',
+  Shp_ref: redirectRef
 };
 redirectFields.SignatureValue = robokassaResultSignature(
   redirectFields.OutSum,
@@ -675,7 +676,8 @@ const buyerRedirectUrl = new URL(postBuyerRedirect.headers.get('location'));
 assert.equal(buyerRedirectUrl.pathname, '/');
 assert.equal(buyerRedirectUrl.searchParams.get('payment'), 'success');
 assert.equal(buyerRedirectUrl.searchParams.get('id'), '77');
-assert.equal(buyerRedirectUrl.searchParams.has('ref'), false);
+assert.equal(buyerRedirectUrl.searchParams.get('ref'), redirectRef,
+  'Password #1 browser return must preserve the signed order reference for cookie-free recovery');
 assert.equal(redirectDb.orders.get(77).status, 'pending',
   'SuccessURL signed with Password #1 must not mark the order paid');
 assert.equal(redirectDb.payments.size, paymentsBeforePostBuyer,
@@ -1060,6 +1062,8 @@ try {
   assert.equal(previewReturn.searchParams.get('payment'), 'success');
   assert.equal(previewReturn.searchParams.get('payment'), 'success');
   assert.equal(previewReturn.searchParams.get('id'), '42');
+  assert.equal(previewReturn.searchParams.get('ref'), bridgeClientRef,
+    'Production browser return must forward the signed Shp_ref to Preview for access recovery');
 
   // Robokassa may post the browser return to SuccessURL. A test order lives
   // only in Preview D1, so Production must validate Password #1 and redirect
@@ -1075,6 +1079,8 @@ try {
   assert.equal(previewPostReturn.pathname, '/');
   assert.equal(previewPostReturn.searchParams.get('payment'), 'success');
   assert.equal(previewPostReturn.searchParams.get('id'), '42');
+  assert.equal(previewPostReturn.searchParams.get('ref'), bridgeClientRef,
+    'Production POST browser return must forward the signed Shp_ref to Preview for access recovery');
 } finally {
   globalThis.fetch = originalFetch;
 }
