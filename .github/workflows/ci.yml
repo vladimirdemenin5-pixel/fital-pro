@@ -173,11 +173,9 @@ jobs:
             (SELECT COUNT(*) FROM weekly_plans w JOIN subscriptions s ON s.access_token=w.access_token WHERE s.client_ref=po.client_ref AND s.status='active') AS full_plan_saved
             FROM pending_orders po WHERE po.inv_id=1;"
           result="$(npx wrangler d1 execute fital-pro-preview-db --remote --command "$sql" --json)"
-          printf '%s' "$result" | node --input-type=module <<'NODE'
+          D1_RESULT="$result" node --input-type=module <<'NODE'
           import { createHash } from 'node:crypto';
-          let input = '';
-          for await (const chunk of process.stdin) input += chunk;
-          const root = JSON.parse(input);
+          const root = JSON.parse(process.env.D1_RESULT || '{}');
           const rows = [];
           const visit = value => {
             if (!value || typeof value !== 'object') return;
