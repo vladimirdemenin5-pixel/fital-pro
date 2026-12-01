@@ -117,6 +117,24 @@ jobs:
           set -euo pipefail
           health="$(curl --fail --silent --show-error --retry 20 --retry-delay 5 --retry-all-errors --max-time 25 "$FITALPRO_WORKER_URL/health")"
           printf '%s' "$health" | node --input-type=module -e 'let s=""; for await (const c of process.stdin) s+=c; const d=JSON.parse(s); const p=d.preview_payment_config||{}; const state={ok:d.ok,ai:d.ai,db:d.db,groq:d.groq,preview_payment_config:p}; if (d.ok!==true || d.ai!==true || d.db!==true || p.mode!=="test" || p.credentials_via_production_bridge!==true) throw new Error("PR 63 Preview is not ready: "+JSON.stringify(state)); console.log("PASS: PR #63 is deployed to the isolated Preview Worker, test mode is active, and D1 schema is healthy.");'
+      - name: Verify Preview-to-Production service binding (no key, no payment)
+        env:
+          FITALPRO_WORKER_URL: https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --max-time 25 -X POST -o "$RUNNER_TEMP/fitalpro-preview-bridge-ping.json" -w '%{http_code}' "$FITALPRO_WORKER_URL/api/checkout-test/bridge-check")"
+          body="$(cat "$RUNNER_TEMP/fitalpro-preview-bridge-ping.json")"
+          STATUS="$status" BODY="$body" node --input-type=module <<'NODE'
+          const status = Number(process.env.STATUS);
+          let data = {};
+          try { data = JSON.parse(process.env.BODY || '{}'); } catch {}
+          if (status !== 200 || data.ok !== true || data.bridge !== 'reachable' ||
+              data.authentication !== 'challenge_received' || data.payment_created !== false ||
+              data.d1_written !== false || data.ai_called !== false) {
+            throw new Error('Preview-to-Production service binding was not confirmed: HTTP ' + status + ' ' + JSON.stringify(data));
+          }
+          console.log('PASS: The Preview Worker reached the existing Production bridge through its service binding. Production returned the expected no-key authorization challenge; no payment, AI call, or D1 write occurred.');
+          NODE
       - name: Read-only probe of the existing Production bridge route (no key, no payment)
         env:
           PRODUCTION_WORKER_URL: https://red-waterfall-2af8.vladimirdemenin5.workers.dev
