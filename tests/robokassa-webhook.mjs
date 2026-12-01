@@ -832,9 +832,10 @@ try {
 
   const missingBridgeCheckKey = await worker.fetch(new Request(
     'https://fitalpro.test/api/checkout-test/bridge-check', { method: 'POST' }
-  ), previewBridgeEnv);
-  assert.equal(missingBridgeCheckKey.status, 400);
-  assert.equal((await missingBridgeCheckKey.json()).code, 'test_access_key_required');
+  ), serviceBindingEnv);
+  assert.equal(missingBridgeCheckKey.status, 200);
+  assert.equal((await missingBridgeCheckKey.json()).bridge, 'reachable');
+  assert.equal(serviceBindingCalls, 5);
 
   const unconfiguredBridgeCheck = await worker.fetch(new Request(
     'https://fitalpro.test/api/checkout-test/bridge-check', {
