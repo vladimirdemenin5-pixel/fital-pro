@@ -117,8 +117,7 @@ $('#intakeForm').addEventListener('submit', async function (event) {
     training: fields.get('training'),
     days: Number(fields.get('days')),
     preferences: fields.get('preferences'),
-    diet: fields.get('diet') || 'classic',
-    exclusions: fields.getAll('exclusions')
+    diet: fields.get('diet') || 'classic'
   };
   try {
     // The public intake form creates a new order. Never route it to the
@@ -338,8 +337,7 @@ function profileFromFields(fields) {
     training: fields.get('training'),
     days: Number(fields.get('days')),
     preferences: fields.get('preferences'),
-    diet: fields.get('diet') || 'classic',
-    exclusions: fields.getAll('exclusions')
+    diet: fields.get('diet') || 'classic'
   };
 }
 
