@@ -482,12 +482,20 @@ const paymentUrl = new URL(checkoutPayload.confirmation_url);
 const invId = paymentUrl.searchParams.get('InvId');
 const clientRef = flowDb.orders.get(Number(invId))?.client_ref;
 assert.ok(invId && clientRef, 'the saved order must retain its internal client reference');
-assert.equal(paymentUrl.searchParams.has('Shp_ref'), false, 'the Robokassa test payment link must not send optional Shp parameters');
-assert.equal(paymentUrl.searchParams.has('Receipt'), false, 'the minimal test payment link must not send Receipt');
-assert.equal(paymentUrl.searchParams.get('OutSum'), '10.00', 'reference Robokassa test flow must charge 10 RUB while retaining the selected tariff');
+assert.equal(paymentUrl.searchParams.get('Shp_ref'), clientRef,
+  'test payment link must carry the exact client reference used by the order');
+const expectedFlowReceipt = encodeURIComponent(JSON.stringify({ items: [{
+  name: 'Fital Pro — Питание, 7 дней', quantity: 1, sum: 990,
+  payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
+}] }));
+assert.equal(paymentUrl.searchParams.get('Receipt'), expectedFlowReceipt,
+  'test payment link must restore the Receipt used by the previously accepted flow');
+assert.equal(paymentUrl.searchParams.get('OutSum'), '990.00',
+  'test payment link must charge the selected tariff amount');
 assert.equal(flowDb.orders.get(Number(invId)).plan, 'Питание');
-assert.equal(flowDb.orders.get(Number(invId)).amount, '10.00');
+assert.equal(flowDb.orders.get(Number(invId)).amount, '990.00');
 assert.equal(paymentUrl.searchParams.get('IsTest'), '1');
+assert.equal(paymentUrl.searchParams.get('Description'), 'Fital Pro — Питание, 7 дней');
 
 const lockedPlanResponse = await worker.fetch(new Request('https://fitalpro.test/api/plan'), flowEnv);
 assert.equal(lockedPlanResponse.status, 403, 'full plan must remain locked before the payment notification');
@@ -498,7 +506,8 @@ assert.equal(flowDb.orders.get(Number(invId)).status, 'pending',
   'the order must still be pending immediately before the ResultURL callback');
 const rootCallbackFields = {
   OutSum: String(flowDb.orders.get(Number(invId)).amount),
-  InvId: String(invId)
+  InvId: String(invId),
+  Shp_ref: clientRef
 };
 rootCallbackFields.SignatureValue = robokassaResultSignature(
   rootCallbackFields.OutSum,
