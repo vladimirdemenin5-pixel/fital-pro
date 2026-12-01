@@ -792,6 +792,28 @@ try {
   assert.equal(previewBridgeDb.payments.size, paymentCountBeforeBridgeCheck);
   assert.equal(previewBridgeDb.subscriptions.size, subscriptionCountBeforeBridgeCheck);
 
+  // The deployed Preview must use its service binding, not global fetch, to
+  // reach the existing Production Worker on workers.dev.
+  let serviceBindingCalls = 0;
+  const serviceBindingEnv = {
+    ...previewBridgeEnv,
+    PRODUCTION_ROBOKASSA_BRIDGE: {
+      fetch: async request => {
+        serviceBindingCalls++;
+        return worker.fetch(request, productionBridgeEnv);
+      }
+    }
+  };
+  const serviceBindingCheck = await worker.fetch(new Request(
+    'https://fitalpro.test/api/checkout-test/bridge-check', {
+      method: 'POST', headers: { 'X-Fital-Test-Key': bridgeKey }
+    }
+  ), serviceBindingEnv);
+  assert.equal(serviceBindingCheck.status, 200);
+  assert.equal((await serviceBindingCheck.json()).ok, true);
+  assert.equal(serviceBindingCalls, 3,
+    'Preview service binding must reach Production for authorize, checkout signature and ResultURL signature');
+
   const wrongMethodBridgeCheck = await worker.fetch(new Request(
     'https://fitalpro.test/api/checkout-test/bridge-check', { method: 'GET' }
   ), previewBridgeEnv);
