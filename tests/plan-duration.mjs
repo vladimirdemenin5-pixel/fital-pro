@@ -3,15 +3,7 @@ import worker, { generateAiPlan, runAiTextWithFallback, runAiInferenceWithTimeou
 import { readFile } from 'node:fs/promises';
 
 const workerSource = await readFile(new URL('../_worker.js', import.meta.url), 'utf8');
-const appSource = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-assert.ok(appSource.indexOf("const member = await api('/api/me')") < appSource.indexOf("const generatedCheckout = await api('/api/checkout'"),
-  'an active member must be checked before the public checkout can create a new order');
-assert.match(appSource, /api\('\/api\/profile',\s*\{\s*method: 'POST'/,
-  'an active member submitting the current paid tariff must update the saved profile and plan without a new payment');
-assert.match(appSource, /requestPlan === activePlan/,
-  'a deliberately selected different tariff must remain a separate paid checkout');
-assert.match(appSource, /activeSubscriptionPlan && selectedPlan === activeSubscriptionPlan/,
-  'the questionnaire action must clearly identify a no-repeat-payment update for the active tariff');
+
 for (const example of [
   '"breakfastIngredients":[{"foodId":"oats_dry","grams":60},{"foodId":"banana","grams":50}]',
   '"lunchIngredients":[{"foodId":"chicken_raw","grams":120},{"foodId":"rice_dry","grams":50}]',
@@ -82,7 +74,15 @@ assert.equal(healthWithoutGroqBody.db, true, 'D1 schema readiness must be indepe
 const healthWithBrokenD1 = await worker.fetch(new Request('https://fitalpro.test/health'), { AI: {}, DB: makeHealthDb('payments') });
 assert.equal((await healthWithBrokenD1.json()).db, false, 'health must fail closed when a required D1 table is missing');
 const appSource = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-assert.ok(appSource.includes("if (prices[subscription.plan]) choosePlan(subscription.plan);"),
+assert.ok(appSource.indexOf("const member = await api('/api/me')") < appSource.indexOf("const generatedCheckout = await api('/api/checkout'"),
+  'an active member must be checked before the public checkout can create a new order');
+assert.match(appSource, /api\('\/api\/profile',\s*\{\s*method: 'POST'/,
+  'an active member submitting the current paid tariff must update the saved profile and plan without a new payment');
+assert.match(appSource, /requestPlan === activePlan/,
+  'a deliberately selected different tariff must remain a separate paid checkout');
+assert.match(appSource, /activeSubscriptionPlan && selectedPlan === activeSubscriptionPlan/,
+  'the questionnaire action must clearly identify a no-repeat-payment update for the active tariff');
+assert.match(appSource, /activeSubscriptionPlan = prices\[subscription\.plan\] \? subscription\.plan : ''/,
   'the questionnaire tariff must synchronize to the active member subscription instead of always showing the default PRO tariff');
 const htmlSource = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
 assert.ok(htmlSource.includes('Если ИИ временно недоступен или не может сформировать полный проверенный план, заказ и оплата не создаются') &&
