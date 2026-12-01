@@ -578,7 +578,8 @@ redirectDb.orders.set(78, {
 });
 const getResultFields = {
   OutSum: '990.00',
-  InvId: '78'
+  InvId: '78',
+  Shp_ref: getResultRef
 };
 getResultFields.SignatureValue = robokassaResultSignature(
   getResultFields.OutSum,
