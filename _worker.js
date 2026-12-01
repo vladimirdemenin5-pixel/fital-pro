@@ -2853,7 +2853,6 @@ export default {
               redirectUrl.pathname = '/';
               if (Number(order.is_test) === 1) {
                 redirectUrl.searchParams.set('id', String(order.inv_id));
-                const suppliedRef = getField(callbackFields, 'Shp_ref');
                 if (/^[a-f0-9]{32}$/i.test(suppliedRef)) {
                   redirectUrl.searchParams.set('ref', suppliedRef);
                 }
