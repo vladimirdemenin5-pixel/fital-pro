@@ -301,7 +301,15 @@ assert.equal(wrongReference.status, 400);
 assert.equal(env.DB.payments.size, beforePayments);
 assert.equal(env.DB.subscriptions.size, beforeSubs);
 
-const missingReference = await robokassaWebhook(callback({ Shp_ref: undefined }), env);
+const callbackWithoutReference = { OutSum: '990.00', InvId: '42' };
+callbackWithoutReference.SignatureValue = robokassaResultSignature(
+  callbackWithoutReference.OutSum, callbackWithoutReference.InvId, password2, callbackWithoutReference
+);
+const missingReference = await robokassaWebhook(new Request('https://fitalpro.test/webhooks/robokassa', {
+  method: 'POST',
+  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams(callbackWithoutReference)
+}), env);
 assert.equal(missingReference.status, 400, 'ResultURL without the exact Shp_ref must be rejected even in test mode');
 assert.equal(env.DB.payments.size, beforePayments);
 assert.equal(env.DB.subscriptions.size, beforeSubs);
