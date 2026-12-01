@@ -381,6 +381,9 @@ async function loadAccount() {
   try {
     const [me, planData] = await Promise.all([api('/api/me'), api('/api/plan')]);
     const subscription = me.subscription || {};
+    // Keep the public questionnaire's selected tariff aligned with the member's active subscription.
+    // A customer can still choose another tariff explicitly from the tariff cards.
+    if (prices[subscription.plan]) choosePlan(subscription.plan);
     syncTrainingFields($('#profileUpdateForm'), subscription.plan);
     $('#accountPlanName').textContent = 'Тариф ' + (subscription.plan || 'Fital Pro');
     $('#accountExpiry').textContent = subscription.expires_at
