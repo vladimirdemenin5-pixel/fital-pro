@@ -18,7 +18,6 @@ const NUTRITION_CONFIG = Object.freeze({
     Object.freeze({ id: 'dinner', title: 'Ужин', time: '19:30', kcalShare: 0.25 })
   ]),
   diets: Object.freeze(['classic', 'vegetarian', 'pescatarian', 'gluten_free', 'lactose_free']),
-  exclusions: Object.freeze(['nuts', 'eggs', 'soy', 'honey'])
 });
 const PLANS = {
   'Питание': { amount: '990.00', label: 'Fital Pro — Питание, 7 дней', days: 7, menuDays: 7 },
@@ -158,8 +157,7 @@ function profileFrom(input) {
     training: clean(input?.training, 20),
     days: Number(input?.days),
     preferences: clean(input?.preferences, 700),
-    diet: clean(input?.diet || 'classic', 30),
-    exclusions: Array.isArray(input?.exclusions) ? [...new Set(input.exclusions.map(value => clean(value, 20)).filter(value => NUTRITION_CONFIG.exclusions.includes(value)))] : []
+    diet: clean(input?.diet || 'classic', 30)
   };
   if (!profile.name) throw new Error('Укажите имя.');
   if (!['female', 'male'].includes(profile.sex)) throw new Error('Укажите пол.');
@@ -506,48 +504,21 @@ function buildSynchronizedMealText(day, mealKey) {
 }
 
 function foodAllowedByPreferences(foodId, profile) {
-  const preferences = clean(profile?.preferences, 700).toLowerCase();
+  // Only an explicitly selected diet type changes ingredient eligibility.
+  // Free-text preferences are guidance for the AI, not hidden hard exclusions.
   const diet = NUTRITION_CONFIG.diets.includes(profile?.diet) ? profile.diet : 'classic';
-  const exclusions = new Set(Array.isArray(profile?.exclusions) ? profile.exclusions : []);
   const blocked = new Set();
-  const groups = {
-    oats_dry: ['gluten'], pasta_dry: ['gluten'], wholegrain_bread: ['gluten'],
-    chicken_raw: ['meat','poultry'], turkey_raw: ['meat','poultry'], salmon_raw: ['fish'], cod_raw: ['fish'], egg_raw: ['eggs'],
-    greek_yogurt: ['dairy'], cottage_cheese: ['dairy'], milk_2pct: ['dairy'], cheddar: ['dairy'],
-    almonds: ['nuts'], walnuts: ['nuts'], peanut_butter: ['nuts','peanuts'], tofu: ['soy'], lentils_dry: ['legumes'], chickpeas_dry: ['legumes']
-  };
   if (diet === 'vegetarian') ['chicken_raw','turkey_raw','salmon_raw','cod_raw'].forEach(id => blocked.add(id));
   if (diet === 'pescatarian') ['chicken_raw','turkey_raw'].forEach(id => blocked.add(id));
   if (diet === 'gluten_free') ['oats_dry','pasta_dry','wholegrain_bread'].forEach(id => blocked.add(id));
   if (diet === 'lactose_free') ['greek_yogurt','cottage_cheese','milk_2pct','cheddar'].forEach(id => blocked.add(id));
-  if (exclusions.has('nuts')) ['almonds','walnuts','peanut_butter'].forEach(id => blocked.add(id));
-  if (exclusions.has('eggs')) blocked.add('egg_raw');
-  if (exclusions.has('soy')) blocked.add('tofu');
-  if (/веган|строг(ий|ая)\s+пост|только\s+растительн/.test(preferences)) ['chicken_raw','turkey_raw','salmon_raw','cod_raw','egg_raw','greek_yogurt','cottage_cheese','milk_2pct','cheddar'].forEach(id => blocked.add(id));
-  else if (/вегетариан|без\s+мяса/.test(preferences)) ['chicken_raw','turkey_raw','salmon_raw','cod_raw'].forEach(id => blocked.add(id));
-  if (/глютен|целиак|пшениц/.test(preferences)) ['oats_dry','pasta_dry','wholegrain_bread'].forEach(id => blocked.add(id));
-  if (/лактоз|молочн|молок|молочк/.test(preferences)) ['greek_yogurt','cottage_cheese','milk_2pct','cheddar'].forEach(id => blocked.add(id));
-  if (/орех/.test(preferences)) ['almonds','walnuts','peanut_butter'].forEach(id => blocked.add(id));
-  if (/арахис/.test(preferences)) blocked.add('peanut_butter');
-  if (/рыб|морепродукт/.test(preferences)) ['salmon_raw','cod_raw'].forEach(id => blocked.add(id));
-  if (/яйц/.test(preferences)) blocked.add('egg_raw');
-  if (/соя/.test(preferences)) blocked.add('tofu');
-  if (/бобов|чечевиц|нут/.test(preferences)) ['lentils_dry','chickpeas_dry'].forEach(id => blocked.add(id));
-  if (/куриц/.test(preferences)) blocked.add('chicken_raw');
-  if (/индейк/.test(preferences)) blocked.add('turkey_raw');
-  if (/банан/.test(preferences)) blocked.add('banana');
-  if (/авокад/.test(preferences)) blocked.add('avocado');
-  const foodName = FOOD_CATALOG[foodId]?.name?.toLowerCase() || '';
-  const directExclusion = /(?:без|не ем|не люблю|исключить|аллерг(?:ия|ен)? на)\s+[^.;,]{0,30}/g;
-  for (const match of preferences.matchAll(directExclusion)) {
-    const phrase = match[0];
-    if (phrase.includes('арахис') && foodId === 'peanut_butter') return false;
-    if (phrase.includes('орех') && ['almonds','walnuts','peanut_butter'].includes(foodId)) return false;
-    if ((phrase.includes('молоч') || phrase.includes('лактоз')) && groups[foodId]?.includes('dairy')) return false;
-    if ((phrase.includes('рыб') || phrase.includes('морепродукт')) && groups[foodId]?.includes('fish')) return false;
-    if (foodName && phrase.includes(foodName)) return false;
-  }
   return !blocked.has(foodId);
+}
+
+function mealTextAllowedByPreferences() {
+  // Keep the validator hook for compatibility, but never reject dish text
+  // because of ordinary preference wording or legacy exclusion flags.
+  return true;
 }
 
 function rebalanceDayNutrition(day, targets, profile) {
