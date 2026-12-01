@@ -214,6 +214,11 @@ async function status() {
   ), env);
 }
 
+const malformedReference = await paymentStatus(new Request(
+  'https://fitalpro.test/api/payment-status?ref=not-a-128-bit-reference'
+), env);
+assert.equal(malformedReference.status, 400, 'payment recovery must reject malformed references');
+
 // A newer pending checkout must not overwrite authorization for this order.
 const multiCookieStatus = await paymentStatus(new Request(
   'https://fitalpro.test/api/payment-status?ref=' + order.client_ref,
