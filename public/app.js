@@ -3,6 +3,8 @@ const TOKEN_KEY = 'fitalpro_access_token';
 const REF_KEY = 'fitalpro_payment_ref';
 const prices = { 'Питание': '990 ₽', 'PRO': '1 990 ₽', 'Premium': '3 990 ₽' };
 let selectedPlan = 'PRO';
+let userSelectedPlan = false;
+let activeSubscriptionPlan = '';
 let checkoutData = null;
 let intakeRevision = 0;
 
@@ -60,12 +62,22 @@ function invalidateCheckout(showMessage = true) {
   return intakeRevision;
 }
 
-function choosePlan(plan) {
+function syncIntakeActionLabel() {
+  const button = $('#generateButton');
+  if (!button) return;
+  // The public intake form is a new-order flow. Existing members update the
+  // already-paid plan only through the prefilled profile editor in the cabinet.
+  button.innerHTML = 'Создать мой персональный план <span>↗</span>';
+}
+
+function choosePlan(plan, userInitiated = false) {
   if (!prices[plan]) return;
+  if (userInitiated) userSelectedPlan = true;
   if (selectedPlan !== plan) invalidateCheckout();
   selectedPlan = plan;
   syncTrainingFields($('#intakeForm'), plan);
   $('#selectedPlanLabel').textContent = plan;
+  syncIntakeActionLabel();
   document.querySelectorAll('[data-card-plan]').forEach(function (card) {
     card.classList.toggle('selected', card.getAttribute('data-card-plan') === plan);
   });
@@ -73,7 +85,7 @@ function choosePlan(plan) {
 
 document.querySelectorAll('[data-plan]').forEach(function (button) {
   button.addEventListener('click', function () {
-    choosePlan(button.getAttribute('data-plan'));
+    choosePlan(button.getAttribute('data-plan'), true);
     $('#questionnaire').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 });
@@ -92,8 +104,8 @@ $('#intakeForm').addEventListener('submit', async function (event) {
   button.disabled = true;
   button.textContent = 'Считаем персональный план…';
   const fields = new FormData(form);
-  const requestPlan = selectedPlan;
-  const requestRevision = invalidateCheckout(false);
+  let requestPlan = selectedPlan;
+  let requestRevision = invalidateCheckout(false);
   const profile = {
     name: fields.get('name'),
     sex: fields.get('sex'),
@@ -105,10 +117,36 @@ $('#intakeForm').addEventListener('submit', async function (event) {
     training: fields.get('training'),
     days: Number(fields.get('days')),
     preferences: fields.get('preferences'),
-    diet: fields.get('diet') || 'classic',
-    exclusions: fields.getAll('exclusions')
+    diet: fields.get('diet') || 'classic'
   };
   try {
+    // The public intake form creates a new order. Never route it to the
+    // member profile endpoint: this form is intentionally blank/defaulted and
+    // is not the saved profile editor. Existing members use the prefilled form
+    // inside the cabinet to regenerate their current paid plan without checkout.
+    const accessToken = localStorage.getItem(TOKEN_KEY);
+    if (accessToken) {
+      try {
+        const member = await api('/api/me');
+        const activePlan = member.subscription?.plan;
+        if (prices[activePlan]) {
+          activeSubscriptionPlan = activePlan;
+          if (requestPlan === activePlan) {
+            errorBox.textContent = 'Этот тариф уже активен. Чтобы обновить меню без повторной оплаты, откройте личный кабинет и выберите «Изменить анкету и пересобрать программу».';
+            $('#account').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return;
+          }
+        }
+      } catch (memberError) {
+        if (memberError.status === 401 || memberError.status === 403) {
+          localStorage.removeItem(TOKEN_KEY);
+          activeSubscriptionPlan = '';
+        } else {
+          throw memberError;
+        }
+      }
+    }
+
     const generatedCheckout = await api('/api/checkout', {
       method: 'POST',
       body: JSON.stringify({ plan: requestPlan, contact: fields.get('contact'), profile: profile, pd_consent: fields.get('pd_consent') === 'on', offer_accepted: fields.get('offer_accepted') === 'on' })
@@ -157,7 +195,7 @@ $('#intakeForm').addEventListener('submit', async function (event) {
     if (requestRevision === intakeRevision) errorBox.textContent = error.message;
   } finally {
     button.disabled = false;
-    button.innerHTML = 'Создать мой персональный план <span>↗</span>';
+    syncIntakeActionLabel();
   }
 });
 
@@ -299,8 +337,7 @@ function profileFromFields(fields) {
     training: fields.get('training'),
     days: Number(fields.get('days')),
     preferences: fields.get('preferences'),
-    diet: fields.get('diet') || 'classic',
-    exclusions: fields.getAll('exclusions')
+    diet: fields.get('diet') || 'classic'
   };
 }
 
@@ -381,6 +418,11 @@ async function loadAccount() {
   try {
     const [me, planData] = await Promise.all([api('/api/me'), api('/api/plan')]);
     const subscription = me.subscription || {};
+    // Keep the public questionnaire's selected tariff aligned with the member's active subscription.
+    // A customer can still choose another tariff explicitly from the tariff cards.
+    activeSubscriptionPlan = prices[subscription.plan] ? subscription.plan : '';
+    if (activeSubscriptionPlan && !userSelectedPlan) choosePlan(activeSubscriptionPlan);
+    syncIntakeActionLabel();
     syncTrainingFields($('#profileUpdateForm'), subscription.plan);
     $('#accountPlanName').textContent = 'Тариф ' + (subscription.plan || 'Fital Pro');
     $('#accountExpiry').textContent = subscription.expires_at
@@ -409,14 +451,17 @@ async function loadAccount() {
   }
 }
 
-async function checkPayment(reference) {
-  if (!reference) return;
+async function checkPayment(reference, invoiceId) {
+  if (!reference && !invoiceId) return;
   $('#planPreview').classList.add('is-hidden');
   $('#account').classList.add('is-hidden');
   showToast('Проверяем подтверждение оплаты…');
   for (let attempt = 0; attempt < 20; attempt++) {
     try {
-      const result = await api('/api/payment-status?ref=' + encodeURIComponent(reference), { method: 'GET' });
+      const statusQuery = reference
+        ? 'ref=' + encodeURIComponent(reference)
+        : 'id=' + encodeURIComponent(invoiceId);
+      const result = await api('/api/payment-status?' + statusQuery, { method: 'GET' });
       if (result.status === 'active' && result.access_token) {
         localStorage.setItem(TOKEN_KEY, result.access_token);
         localStorage.removeItem(REF_KEY);
@@ -530,10 +575,11 @@ $('#chatForm').addEventListener('submit', async function (event) {
     return;
   }
   const ref = params.get('ref') || params.get('Shp_ref') || localStorage.getItem(REF_KEY);
+  const invoiceId = params.get('payment') === 'success' ? params.get('id') : null;
   // Robokassa may return to the configured SuccessURL without query parameters.
   // The pending reference is already stored locally before redirecting to checkout.
-  if (ref) {
-    await checkPayment(ref);
+  if (ref || invoiceId) {
+    await checkPayment(ref, invoiceId);
     return;
   }
   await loadAccount();

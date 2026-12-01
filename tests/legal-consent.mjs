@@ -43,7 +43,7 @@ const invalidationSource = app.slice(invalidationStart, invalidationEnd);
 assert.ok(invalidationSource.includes('intakeRevision++;') && invalidationSource.includes('checkoutData = null;') && invalidationSource.includes("$('#planPreview').classList.add('is-hidden')"), 'stale preview and payment URL must be cleared when the form changes');
 assert.ok(app.includes("['input', 'change'].forEach(function (eventName)"), 'both typing and select changes must invalidate the checkout');
 assert.ok(app.includes('if (requestRevision !== intakeRevision || requestPlan !== selectedPlan)'), 'a late AI response for an outdated questionnaire or tariff must be discarded');
-assert.ok(app.includes("const requestRevision = invalidateCheckout(false);"), 'creating a replacement plan must invalidate the prior payment request first');
+assert.ok(app.includes("let requestRevision = invalidateCheckout(false);") || app.includes("const requestRevision = invalidateCheckout(false);"), 'creating a replacement plan must invalidate the prior payment request first');
 assert.ok(app.includes("if (!checkoutData || !checkoutData.confirmation_url)"), 'payment must not proceed without a current checkout result');
 assert.ok(worker.includes('order.status === \'paid\' && subscription?.status === \'active\''));
 assert.ok(worker.includes('INNER JOIN profiles p ON p.access_token=s.access_token'));

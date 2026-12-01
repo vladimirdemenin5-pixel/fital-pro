@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import worker, { generateAiPlan, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, aiPlanDiagnostic, aiDataFlowDiagnostic, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, rebalanceDayNutrition, foodAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal } from '../_worker.js';
+import worker, { generateAiPlan, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, aiPlanDiagnostic, aiDataFlowDiagnostic, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, normalizeAndValidatePlanWeek, rebalanceDayNutrition, foodAllowedByPreferences, mealTextAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal } from '../_worker.js';
 import { readFile } from 'node:fs/promises';
 
 const workerSource = await readFile(new URL('../_worker.js', import.meta.url), 'utf8');
+
 for (const example of [
   '"breakfastIngredients":[{"foodId":"oats_dry","grams":60},{"foodId":"banana","grams":50}]',
   '"lunchIngredients":[{"foodId":"chicken_raw","grams":120},{"foodId":"rice_dry","grams":50}]',
@@ -73,6 +74,26 @@ assert.equal(healthWithoutGroqBody.db, true, 'D1 schema readiness must be indepe
 const healthWithBrokenD1 = await worker.fetch(new Request('https://fitalpro.test/health'), { AI: {}, DB: makeHealthDb('payments') });
 assert.equal((await healthWithBrokenD1.json()).db, false, 'health must fail closed when a required D1 table is missing');
 const appSource = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+const intakeHandlerStart = appSource.indexOf("$('#intakeForm').addEventListener('submit'");
+const intakeHandlerEnd = appSource.indexOf("$('#paymentButton').addEventListener", intakeHandlerStart);
+const intakeHandler = appSource.slice(intakeHandlerStart, intakeHandlerEnd);
+const memberEditorStart = appSource.indexOf("$('#profileUpdateForm').addEventListener('submit'");
+const memberEditorEnd = appSource.indexOf("$('#progressForm').addEventListener", memberEditorStart);
+const memberEditorHandler = appSource.slice(memberEditorStart, memberEditorEnd);
+assert.ok(intakeHandler.includes("const member = await api('/api/me')") &&
+  intakeHandler.indexOf("const member = await api('/api/me')") < intakeHandler.indexOf("api('/api/checkout'"),
+  'the public intake flow must detect an existing active subscription before creating another order');
+assert.ok(intakeHandler.includes("requestPlan === activePlan") &&
+  intakeHandler.includes("Этот тариф уже активен") &&
+  !intakeHandler.includes("api('/api/profile'"),
+  'the blank public intake form must not be used to overwrite a paid member profile or trigger repeat checkout for the same tariff');
+assert.ok(memberEditorHandler.includes("api('/api/profile', {") &&
+  memberEditorHandler.includes("method: 'POST'"),
+  'the prefilled member editor must regenerate the saved plan through the authenticated profile endpoint without checkout');
+assert.ok(appSource.includes("button.innerHTML = 'Создать мой персональный план <span>↗</span>'"),
+  'the public intake button must not misleadingly claim to update the existing paid plan');
+assert.match(appSource, /activeSubscriptionPlan = prices\[subscription\.plan\] \? subscription\.plan : ''/,
+  'the questionnaire tariff must synchronize to the active member subscription instead of always showing the default PRO tariff');
 const htmlSource = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
 assert.ok(htmlSource.includes('Если ИИ временно недоступен или не может сформировать полный проверенный план, заказ и оплата не создаются') &&
   htmlSource.includes('Если все генеративные модели недоступны или не формируют полный проверенный план, заказ и оплата не создаются') &&
@@ -107,8 +128,9 @@ assert.ok(liveIntegrationSource.includes("const includesTraining = item.key !== 
   liveIntegrationSource.includes('const expectedTrainingDay = includesTraining &&'),
   'the 7-day nutrition tariff must not be validated against the PRO workout schedule');
 assert.ok(pullRequestWorkflow.includes('--name fital-pro-redesign-groq-ready') &&
-  liveIntegrationSource.includes("hostname.startsWith('fital-pro-redesign-groq-ready-red-waterfall-2af8.')"),
-  'the full Preview integration script must accept the exact Worker Preview name published by the PR workflow');
+  liveIntegrationSource.includes("'fital-pro-redesign-groq-ready-red-waterfall-2af8.'") &&
+  liveIntegrationSource.includes("'fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.'"),
+  'the live AI validator must accept only the existing PR53 and PR63 Preview Worker names');
 const productionWorkflowSource = productionWorkflow;
 assert.ok(productionWorkflowSource.includes('if [ -n "$GROQ_API_KEY" ]') &&
   productionWorkflowSource.includes('wrangler secret put GROQ_API_KEY --name red-waterfall-2af8') &&
@@ -257,6 +279,33 @@ assert.equal(foodFitsMeal('cod_raw', 'dinner'), true, 'fish is compatible with d
 assert.equal(foodFitsMeal('cod_raw', 'snack'), false, 'fish must not be auto-added to a snack');
 assert.equal(foodFitsMeal('banana', 'snack'), true, 'fruit is compatible with a snack');
 assert.equal(foodFitsMeal('banana', 'dinner'), false, 'fruit must not be auto-added as a dinner component');
+
+// Free-text preferences are guidance only; they must not silently block ingredients.
+for (const foodId of ['chicken_raw','salmon_raw','egg_raw','milk_2pct','peanut_butter','banana']) {
+  assert.equal(foodAllowedByPreferences(foodId, { preferences: 'не ем, аллергия на этот продукт' }), true,
+    'free-text preferences must not act as hidden ingredient exclusions');
+}
+for (const dish of ['Овсянка с миндалём', 'Омлет с овощами', 'Тофу с рисом', 'Чай с мёдом']) {
+  assert.equal(mealTextAllowedByPreferences(dish, { exclusions: ['nuts','eggs','soy','honey'] }), true,
+    'legacy exclusion flags must not reject dish text');
+}
+assert.equal(foodAllowedByPreferences('peanut_butter', { preferences: 'аллергия на арахис' }), false,
+  'an explicitly stated peanut allergy must remain a hard safety constraint');
+assert.equal(mealTextAllowedByPreferences('Овсянка с миндалём', { preferences: 'аллергия на орехи' }), false,
+  'an explicitly stated nut allergy must reject matching meal text');
+assert.equal(foodAllowedByPreferences('peanut_butter', { preferences: 'не люблю арахис' }), true,
+  'a taste preference must not become a hidden ingredient exclusion');
+assert.equal(mealTextAllowedByPreferences('Чай с мёдом', { preferences: 'аллергия на мёд' }), false,
+  'an explicitly stated honey allergy must reject matching recipe text');
+assert.equal(foodAllowedByPreferences('chicken_raw', { diet: 'vegetarian' }), false,
+  'an explicitly selected vegetarian diet must remain respected');
+assert.equal(foodAllowedByPreferences('salmon_raw', { diet: 'vegetarian' }), false,
+  'an explicitly selected vegetarian diet must remain respected');
+assert.equal(foodAllowedByPreferences('chicken_raw', { diet: 'pescatarian' }), false,
+  'an explicitly selected pescatarian diet must remain respected');
+assert.equal(foodAllowedByPreferences('chicken_raw', { diet: 'classic' }), true,
+  'classic diet must not block ordinary ingredients');
+
 
 const portionCorrectionDay = {
  day:'День 1',trainingDay:false,

@@ -19,6 +19,7 @@
     #testActions[hidden] { display: none; }
     #testActions p { margin: 0 0 10px; }
     #openRobokassa { background: #d7e5f5; color: #152235; }
+    #bridgeCheck { margin-top: 8px; background: #b8d7c8; color: #14251d; }
     #simulationNote { font-size: 13px; }
     #message { margin-top: 18px; padding: 12px; border-radius: 9px; background: #101a26; white-space: pre-wrap; }
     .note { font-size: 13px; }
@@ -31,7 +32,9 @@
     <form id="testForm">
       <label for="testKey">Ключ доступа к тестированию</label>
       <input id="testKey" type="password" autocomplete="off" required>
+      <button id="bridgeCheck" type="button">Проверить связь с Production-мостом (без заказа)</button>
       <label for="plan">Тариф для теста</label>
+      <p class="note">В демо-режиме Robokassa используется полная цена выбранного тарифа: 990 / 1 990 / 3 990 ₽. Реальные деньги не списываются; срок подписки (7/14/30 дней), анкета и персональный план соответствуют выбранному тарифу.</p>
       <select id="plan">
         <option value="Питание">Питание — 990 ₽</option>
         <option value="PRO">PRO — 1 990 ₽</option>
@@ -65,7 +68,7 @@
       <p><strong>Тестовый заказ создан.</strong> Выберите, что проверить дальше:</p>
       <button id="simulate" type="button">Проверить выдачу доступа без карты</button>
       <button id="openRobokassa" type="button">Открыть страницу Robokassa</button>
-      <p id="simulationNote">Проверка без карты имитирует подписанное тестовое уведомление на стороне Fital Pro. Она проверяет webhook, D1, подписку и личный кабинет, но не является оплатой или подтверждением от Robokassa. Списание денег не производится.</p>
+      <p id="simulationNote">Внутреннее восстановление использует подписанное тестовое уведомление и проверяет webhook, D1, подписку и личный кабинет. Оно не является подтверждением Robokassa и не создаёт новую оплату.</p>
     </section>
     <div id="message" role="status" aria-live="polite">Тестовая страница не отображается в основном меню сайта.</div>
     <p class="note">Не вводите здесь рабочие пароли Robokassa. Ключ тестирования не сохраняется в браузере и не передаётся в адресной строке.</p>
@@ -77,6 +80,7 @@
     const testActions = document.getElementById('testActions');
     const simulateButton = document.getElementById('simulate');
     const openRobokassaButton = document.getElementById('openRobokassa');
+    const bridgeCheckButton = document.getElementById('bridgeCheck');
     let activeClientRef = '';
     let confirmationUrl = '';
     const params = new URLSearchParams(location.search);
@@ -84,16 +88,23 @@
     const value = id => document.getElementById(id).value;
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-    async function checkPayment(ref) {
+    async function checkPayment(order) {
       form.hidden = true;
       testActions.hidden = true;
       say('Проверяю статус тестового заказа и создание доступа…');
+      const statusQuery = order.ref
+        ? 'ref=' + encodeURIComponent(order.ref)
+        : 'id=' + encodeURIComponent(order.id);
       for (let i = 0; i < 24; i++) {
         try {
-          const response = await fetch('/api/payment-status?ref=' + encodeURIComponent(ref), { credentials: 'same-origin', cache: 'no-store' });
+          const response = await fetch('/api/payment-status?' + statusQuery, { credentials: 'same-origin', cache: 'no-store' });
           const data = await response.json();
           if (data.status === 'active' && data.access_token) {
-            say('УСПЕШНО: внутреннее тестовое уведомление прошло через /webhooks/robokassa. Подписка, профиль и персональный план сохранены в D1; доступ активирован. Это не подтверждение оплаты со стороны Robokassa. Токен не выводится на страницу.');
+            // Use the same cabinet token storage as the main application, then
+            // open the real account page. Never render the token in the page.
+            localStorage.setItem('fitalpro_access_token', data.access_token);
+            say('УСПЕШНО: подписка, профиль и персональный план сохранены. Открываю личный кабинет…');
+            location.replace('/');
             return;
           }
           if (data.status === 'processing') say('Уведомление принято. Завершается сохранение профиля и плана…');
@@ -103,11 +114,50 @@
       say('Пока нет подтверждённого доступа. Не повторяйте оплату. Заказ можно проверить повторно — webhook Robokassa может прийти с задержкой.');
     }
 
-    if (params.get('payment') === 'success' && params.get('ref')) {
-      checkPayment(params.get('ref'));
+    const resumeRef = params.get('resume') || '';
+    if (/^[a-f0-9]{32}$/i.test(resumeRef)) {
+      // Resume the already-created Preview order without generating another
+      // order or opening another Robokassa payment.
+      activeClientRef = resumeRef;
+      Array.from(form.children).forEach(element => {
+        const keep = element.id === 'testKey' || element.id === 'bridgeCheck' || element.htmlFor === 'testKey';
+        if (!keep) element.hidden = true;
+      });
+      testActions.hidden = false;
+      openRobokassaButton.hidden = true;
+      simulateButton.textContent = 'Восстановить доступ по существующему заказу';
+      say('Найден существующий тестовый заказ. Введите прежний ключ тестирования и нажмите «Восстановить доступ». Новая оплата и новый заказ не создаются.');
+    } else if (params.get('payment') === 'success' && (params.get('ref') || params.get('id'))) {
+      checkPayment({ ref: params.get('ref'), id: params.get('id') });
     } else if (params.get('payment') === 'fail') {
-      say('Robokassa вернула неуспешную тестовую оплату. Рабочий режим не затронут. Можно вернуться к форме и повторить тест.');
+      say('Robokassa вернула неуспешную тестовую оплату. Рабочий режим не затронут. Не повторяйте оплату; проверьте статус существующего заказа.');
     }
+
+    bridgeCheckButton.addEventListener('click', async () => {
+      const key = value('testKey');
+      if (!key) {
+        say('Сначала введи существующий ключ доступа к тестированию.');
+        return;
+      }
+      bridgeCheckButton.disabled = true;
+      say('Проверяю Production-мост. Заказ не создаётся, ИИ не вызывается, D1 не изменяется…');
+      try {
+        const response = await fetch('/api/checkout-test/bridge-check', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'X-Fital-Test-Key': key }
+        });
+        const data = await response.json();
+        if (!response.ok || data.ok !== true) {
+          throw new Error(data.error || ('Проверка моста завершилась ошибкой HTTP ' + response.status + '.'));
+        }
+        say(data.message || 'Связь с Production-мостом подтверждена. Заказ не создавался.');
+      } catch (error) {
+        say(error.message || 'Не удалось проверить Production-мост.');
+      } finally {
+        bridgeCheckButton.disabled = false;
+      }
+    });
 
     openRobokassaButton.addEventListener('click', () => {
       if (confirmationUrl) location.assign(confirmationUrl);
@@ -132,7 +182,7 @@
         if (!response.ok || !data.ok || data.simulated !== true) {
           throw new Error(data.error || 'Не удалось завершить внутреннюю проверку.');
         }
-        await checkPayment(activeClientRef);
+        await checkPayment({ ref: activeClientRef });
       } catch (error) {
         say(error.message || 'Ошибка внутренней проверки тестового заказа.');
         simulateButton.disabled = false;

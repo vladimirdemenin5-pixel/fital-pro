@@ -1,4 +1,19 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+
+const robokassaTestPage = readFileSync(new URL('../public/robokassa-test.html', import.meta.url), 'utf8');
+const mainAppScript = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+assert.match(mainAppScript, /const invoiceId = params\.get\('payment'\) === 'success' \? params\.get\('id'\) : null;/,
+  'main app must recognize the Preview invoice ID returned through the Production Worker');
+assert.match(mainAppScript, /'id=' \+ encodeURIComponent\(invoiceId\)/,
+  'main app must poll payment status by invoice ID for test payments without Shp_ref');
+assert.match(robokassaTestPage, /params\.get\('payment'\) === 'success' && \(params\.get\('ref'\) \|\| params\.get\('id'\)\)/,
+  'Robokassa browser return must recognize InvId when the test flow omits Shp_ref');
+assert.match(robokassaTestPage, /'id=' \+ encodeURIComponent\(order\.id\)/,
+  'test page must poll payment status by InvId when no client reference is returned');
+assert.match(robokassaTestPage, /полная цена выбранного тарифа: 990 \/ 1 990 \/ 3 990 ₽/,
+  'test page must display the real selected tariff price, not the obsolete 10 RUB amount');
 import {
   robokassaWebhook,
   paymentStatus,
@@ -165,7 +180,7 @@ const password2 = 'test-password-2';
 const env = { DB: new MockD1(), ROBOKASSA_IS_TEST: '0', ROBOKASSA_TEST_PASSWORD2: password2 };
 const order = {
   inv_id: 42,
-  client_ref: 'safe-test-order',
+  client_ref: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   plan: 'Питание',
   amount: '990.00',
   customer_contact: 'test@example.invalid',
@@ -199,6 +214,11 @@ async function status() {
     { headers: { Cookie: 'fitalpro_checkout_' + order.client_ref + '=' + order.client_ref } }
   ), env);
 }
+
+const malformedReference = await paymentStatus(new Request(
+  'https://fitalpro.test/api/payment-status?ref=not-a-uuid-reference'
+), env);
+assert.equal(malformedReference.status, 400, 'payment recovery must reject malformed references');
 
 // A newer pending checkout must not overwrite authorization for this order.
 const multiCookieStatus = await paymentStatus(new Request(
@@ -234,6 +254,24 @@ assert.equal(payload.status, 'active');
 assert.ok(payload.access_token, 'access token is released only after profile and plan are stored');
 const originalToken = payload.access_token;
 
+// A paid customer can recover access with the unguessable UUIDv4 order reference (122 random bits)
+// even if the browser's HttpOnly checkout cookie was cleared.
+const referenceRecovery = await paymentStatus(new Request(
+  'https://fitalpro.test/api/payment-status?ref=' + order.client_ref
+), env);
+const recoveredPayload = await referenceRecovery.json();
+assert.equal(recoveredPayload.status, 'active');
+assert.equal(recoveredPayload.access_token, payload.access_token);
+
+// Invoice IDs are sequential and are not bearer credentials: without the
+// order-specific HttpOnly cookie they must not disclose an access token.
+const invoiceWithoutCookie = await paymentStatus(new Request(
+  'https://fitalpro.test/api/payment-status?id=' + order.inv_id
+), env);
+const invoiceWithoutCookiePayload = await invoiceWithoutCookie.json();
+assert.equal(invoiceWithoutCookiePayload.status, 'pending');
+assert.equal(invoiceWithoutCookiePayload.access_token, undefined);
+
 // Replaying the same signed ResultURL must be idempotent: one payment,
 // one subscription, same token, no duplicate profile/plan rows.
 response = await robokassaWebhook(callback(), env);
@@ -260,6 +298,19 @@ assert.equal(env.DB.subscriptions.size, beforeSubs);
 
 const wrongReference = await robokassaWebhook(callback({ Shp_ref: 'different-order' }), env);
 assert.equal(wrongReference.status, 400);
+assert.equal(env.DB.payments.size, beforePayments);
+assert.equal(env.DB.subscriptions.size, beforeSubs);
+
+const callbackWithoutReference = { OutSum: '990.00', InvId: '42' };
+callbackWithoutReference.SignatureValue = robokassaResultSignature(
+  callbackWithoutReference.OutSum, callbackWithoutReference.InvId, password2, callbackWithoutReference
+);
+const missingReference = await robokassaWebhook(new Request('https://fitalpro.test/webhooks/robokassa', {
+  method: 'POST',
+  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams(callbackWithoutReference)
+}), env);
+assert.equal(missingReference.status, 400, 'ResultURL without the exact Shp_ref must be rejected even in test mode');
 assert.equal(env.DB.payments.size, beforePayments);
 assert.equal(env.DB.subscriptions.size, beforeSubs);
 
@@ -345,7 +396,7 @@ const liveEnv = {
   ROBOKASSA_TEST_PASSWORD2: password2
 };
 liveEnv.DB.orders.set(42, { ...order, is_test: 0 });
-const liveCallback = await robokassaWebhook(callback({}, livePassword2), liveEnv);
+const liveCallback = await robokassaWebhook(callback({ Shp_ref: order.client_ref }, livePassword2), liveEnv);
 assert.equal(liveCallback.status, 200);
 assert.ok(liveEnv.DB.payments.has('robokassa-42'));
 assert.equal(liveEnv.DB.payments.has('robokassa-test-42'), false);
@@ -394,7 +445,7 @@ const flowEnv = {
   AI: makeCheckoutAi(),
   FITALPRO_PREVIEW_CI: '1',
   ROBOKASSA_IS_TEST: '0',
-  ROBOKASSA_MERCHANT_LOGIN: 'fitalpro-test',
+  ROBOKASSA_MERCHANT_LOGIN: 'fitalpro',
   ROBOKASSA_TEST_PASSWORD1: 'flow-test-password-1',
   ROBOKASSA_TEST_PASSWORD2: 'flow-test-password-2',
   ROBOKASSA_TEST_ACCESS_KEY: 'flow-test-access-key'
@@ -468,8 +519,22 @@ const checkoutCookie = (checkoutResponse.headers.get('set-cookie') || '').split(
 assert.match(checkoutCookie, /^fitalpro_checkout_[a-f0-9]+=[a-f0-9]+$/);
 const paymentUrl = new URL(checkoutPayload.confirmation_url);
 const invId = paymentUrl.searchParams.get('InvId');
-const clientRef = paymentUrl.searchParams.get('Shp_ref');
-assert.ok(invId && clientRef, 'checkout must retain the order ID and private client reference in the payment link');
+const clientRef = flowDb.orders.get(Number(invId))?.client_ref;
+assert.ok(invId && clientRef, 'the saved order must retain its internal client reference');
+assert.equal(paymentUrl.searchParams.get('Shp_ref'), clientRef,
+  'test payment link must carry the exact client reference used by the order');
+const expectedFlowReceipt = encodeURIComponent(JSON.stringify({ items: [{
+  name: 'Fital Pro — Питание, 7 дней', quantity: 1, sum: 990,
+  payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
+}] }));
+assert.equal(paymentUrl.searchParams.get('Receipt'), expectedFlowReceipt,
+  'test payment link must restore the Receipt used by the previously accepted flow');
+assert.equal(paymentUrl.searchParams.get('OutSum'), '990.00',
+  'test payment link must charge the selected tariff amount');
+assert.equal(flowDb.orders.get(Number(invId)).plan, 'Питание');
+assert.equal(flowDb.orders.get(Number(invId)).amount, '990.00');
+assert.equal(paymentUrl.searchParams.get('IsTest'), '1');
+assert.equal(paymentUrl.searchParams.get('Description'), 'Fital Pro — Питание, 7 дней');
 
 const lockedPlanResponse = await worker.fetch(new Request('https://fitalpro.test/api/plan'), flowEnv);
 assert.equal(lockedPlanResponse.status, 403, 'full plan must remain locked before the payment notification');
@@ -546,8 +611,7 @@ redirectDb.orders.set(79, {
 });
 const getBuyerFields = {
   OutSum: '990.00',
-  InvId: '79',
-  Shp_ref: getBuyerRef
+  InvId: '79'
 };
 getBuyerFields.SignatureValue = robokassaResultSignature(
   getBuyerFields.OutSum,
@@ -611,7 +675,9 @@ assert.equal(postBuyerRedirect.status, 303, 'Password #1 POST return must redire
 const buyerRedirectUrl = new URL(postBuyerRedirect.headers.get('location'));
 assert.equal(buyerRedirectUrl.pathname, '/');
 assert.equal(buyerRedirectUrl.searchParams.get('payment'), 'success');
-assert.equal(buyerRedirectUrl.searchParams.get('ref'), redirectRef);
+assert.equal(buyerRedirectUrl.searchParams.get('id'), '77');
+assert.equal(buyerRedirectUrl.searchParams.get('ref'), redirectRef,
+  'Password #1 browser return must preserve the signed order reference for cookie-free recovery');
 assert.equal(redirectDb.orders.get(77).status, 'pending',
   'SuccessURL signed with Password #1 must not mark the order paid');
 assert.equal(redirectDb.payments.size, paymentsBeforePostBuyer,
@@ -713,7 +779,7 @@ assert.equal(liveCompletionDb.payments.size, 0, 'test route must not create a pa
 // Production; Preview owns the order and all subscription writes.
 const bridgeKey = 'existing-production-test-access-key';
 const previewBridgeDb = new MockD1();
-previewBridgeDb.orders.set(42, { ...order, inv_id: 42, is_test: 1, status: 'pending' });
+previewBridgeDb.orders.set(42, { ...order, inv_id: 42, amount: '990.00', is_test: 1, status: 'pending' });
 const previewBridgeEnv = {
   DB: previewBridgeDb,
   FITALPRO_PREVIEW_CI: '1',
@@ -725,7 +791,7 @@ const productionBridgeEnv = {
   ROBOKASSA_IS_TEST: '0',
   FITALPRO_PREVIEW_CI: '1', // A leaked Preview flag must not disable canonical Production bridge routes.
   ROBOKASSA_TEST_ACCESS_KEY: bridgeKey,
-  ROBOKASSA_MERCHANT_LOGIN: 'fitalpro-test',
+  ROBOKASSA_MERCHANT_LOGIN: 'fitalpro',
   ROBOKASSA_TEST_PASSWORD1: 'bridge-password-1',
   ROBOKASSA_TEST_PASSWORD2: password2
 };
@@ -759,6 +825,78 @@ try {
     headers: { 'content-type': 'application/json', 'X-Fital-Test-Key': bridgeKey },
     body: '{}'
   });
+  const paymentCountBeforeBridgeCheck = previewBridgeDb.payments.size;
+  const subscriptionCountBeforeBridgeCheck = previewBridgeDb.subscriptions.size;
+  const bridgeCheck = await worker.fetch(new Request('https://fitalpro.test/api/checkout-test/bridge-check', {
+    method: 'POST',
+    headers: { 'X-Fital-Test-Key': bridgeKey }
+  }), previewBridgeEnv);
+  assert.equal(bridgeCheck.status, 200);
+  const bridgeCheckPayload = await bridgeCheck.json();
+  assert.equal(bridgeCheckPayload.ok, true);
+  assert.equal(bridgeCheckPayload.checkout_signing, true,
+    'preflight must prove Production can sign a Robokassa test checkout');
+  assert.equal(bridgeCheckPayload.result_signing, true,
+    'preflight must prove Production can sign a Robokassa ResultURL');
+  assert.equal(bridgeCheckPayload.payment_created, false);
+  assert.equal(bridgeCheckPayload.ai_called, false);
+  assert.equal(bridgeCheckPayload.d1_written, false);
+  assert.equal(previewBridgeDb.payments.size, paymentCountBeforeBridgeCheck);
+  assert.equal(previewBridgeDb.subscriptions.size, subscriptionCountBeforeBridgeCheck);
+
+  // The deployed Preview must use its service binding, not global fetch, to
+  // reach the existing Production Worker on workers.dev.
+  let serviceBindingCalls = 0;
+  const serviceBindingEnv = {
+    ...previewBridgeEnv,
+    PRODUCTION_ROBOKASSA_BRIDGE: {
+      fetch: async request => {
+        serviceBindingCalls++;
+        return worker.fetch(request, productionBridgeEnv);
+      }
+    }
+  };
+  const serviceBindingCheck = await worker.fetch(new Request(
+    'https://fitalpro.test/api/checkout-test/bridge-check', {
+      method: 'POST', headers: { 'X-Fital-Test-Key': bridgeKey }
+    }
+  ), serviceBindingEnv);
+  assert.equal(serviceBindingCheck.status, 200);
+  assert.equal((await serviceBindingCheck.json()).ok, true);
+  assert.equal(serviceBindingCalls, 3,
+    'Preview service binding must reach Production for authorize, checkout signature and ResultURL signature');
+
+  const transportOnlyCheck = await worker.fetch(new Request(
+    'https://fitalpro.test/api/checkout-test/bridge-check', { method: 'POST' }
+  ), serviceBindingEnv);
+  assert.equal(transportOnlyCheck.status, 200);
+  const transportOnlyPayload = await transportOnlyCheck.json();
+  assert.equal(transportOnlyPayload.bridge, 'reachable');
+  assert.equal(transportOnlyPayload.authentication, 'challenge_received');
+  assert.equal(serviceBindingCalls, 4,
+    'unauthenticated transport probe must reach Production and receive its expected 401 challenge');
+
+  const wrongMethodBridgeCheck = await worker.fetch(new Request(
+    'https://fitalpro.test/api/checkout-test/bridge-check', { method: 'GET' }
+  ), previewBridgeEnv);
+  assert.equal(wrongMethodBridgeCheck.status, 405);
+  assert.equal((await wrongMethodBridgeCheck.json()).code, 'bridge_wrong_method');
+
+  const missingBridgeCheckKey = await worker.fetch(new Request(
+    'https://fitalpro.test/api/checkout-test/bridge-check', { method: 'POST' }
+  ), serviceBindingEnv);
+  assert.equal(missingBridgeCheckKey.status, 200);
+  assert.equal((await missingBridgeCheckKey.json()).bridge, 'reachable');
+  assert.equal(serviceBindingCalls, 5);
+
+  const unconfiguredBridgeCheck = await worker.fetch(new Request(
+    'https://fitalpro.test/api/checkout-test/bridge-check', {
+      method: 'POST', headers: { 'X-Fital-Test-Key': bridgeKey }
+    }
+  ), { DB: previewBridgeDb, FITALPRO_PREVIEW_CI: '1' });
+  assert.equal(unconfiguredBridgeCheck.status, 503);
+  assert.equal((await unconfiguredBridgeCheck.json()).code, 'preview_bridge_not_configured');
+
   const configuredBridgeKey = productionBridgeEnv.ROBOKASSA_TEST_ACCESS_KEY;
   productionBridgeEnv.ROBOKASSA_TEST_ACCESS_KEY = 'different-key';
   const mismatchedBridgeKey = await worker.fetch(checkoutAuthRequest(), previewBridgeEnv);
@@ -773,9 +911,16 @@ try {
       body: JSON.stringify({ action: 'authorize' })
     }
   ), { ...productionBridgeEnv, ROBOKASSA_IS_TEST: '1' });
-  assert.equal(previewModeBridgeResponse.status, 404,
-    'the signing bridge must be unavailable when the Worker is in test mode');
+  assert.equal(previewModeBridgeResponse.status, 503,
+    'the signing bridge must clearly report that the Worker is not in Production mode');
   assert.equal((await previewModeBridgeResponse.json()).code, 'bridge_not_production');
+
+  const wrongMethodProductionBridge = await worker.fetch(new Request(
+    'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge',
+    { method: 'GET' }
+  ), productionBridgeEnv);
+  assert.equal(wrongMethodProductionBridge.status, 405);
+  assert.equal((await wrongMethodProductionBridge.json()).code, 'bridge_wrong_method');
 
   const missingSecretResponse = await worker.fetch(new Request(
     'https://red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-bridge',
@@ -800,6 +945,16 @@ try {
   const unavailableBridge = await worker.fetch(checkoutAuthRequest(), previewBridgeEnv);
   assert.equal(unavailableBridge.status, 503);
   assert.match((await unavailableBridge.json()).error, /не удалось связаться/i);
+  globalThis.fetch = async () => new Response('Cloudflare route not found', {
+    status: 404, headers: { 'content-type': 'text/html; charset=utf-8' }
+  });
+  const missingRouteBridge = await worker.fetch(checkoutAuthRequest(), previewBridgeEnv);
+  assert.equal(missingRouteBridge.status, 503);
+  const missingRoutePayload = await missingRouteBridge.json();
+  assert.match(missingRoutePayload.error, /не ответ Worker в JSON.*HTTP 404/i,
+    'Preview must identify a non-JSON edge 404 without exposing its body');
+  assert.doesNotMatch(missingRoutePayload.error, /Cloudflare route not found/i,
+    'untrusted edge response bodies must not be exposed to the browser');
   globalThis.fetch = mockedFetch;
 
   // Ignore the deliberate failed-key diagnostic request above. Count only
@@ -869,16 +1024,27 @@ try {
     {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bridgeKey },
-      body: JSON.stringify({ action: 'sign_checkout', inv_id: 42, client_ref: bridgeClientRef, plan: 'Питание' })
+      body: JSON.stringify({ action: 'sign_checkout', inv_id: 42, client_ref: bridgeClientRef, plan: 'Питание', amount: '990.00' })
     }
   ), productionBridgeEnv);
   assert.equal(signerResponse.status, 200);
   const signerPayload = await signerResponse.json();
   const signedUrl = new URL(signerPayload.confirmation_url);
   assert.equal(signedUrl.searchParams.get('IsTest'), '1');
-  assert.equal(signedUrl.searchParams.get('MerchantLogin'), 'fitalpro-test');
+  assert.equal(signedUrl.searchParams.get('MerchantLogin'), 'fitalpro');
   assert.equal(signedUrl.searchParams.get('OutSum'), '990.00');
   assert.equal(signedUrl.searchParams.get('Shp_ref'), bridgeClientRef);
+  const expectedReceipt = encodeURIComponent(JSON.stringify({ items: [{
+    name: 'Fital Pro — Питание, 7 дней', quantity: 1, sum: 990,
+    payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
+  }] }));
+  assert.equal(signedUrl.searchParams.get('Receipt'), expectedReceipt);
+  assert.equal(signedUrl.searchParams.get('Description'), 'Fital Pro — Питание, 7 дней');
+  const expectedCheckoutSignature = createHash('md5').update([
+    'fitalpro', '990.00', '42', expectedReceipt, 'bridge-password-1', 'Shp_ref=' + bridgeClientRef
+  ].join(':'), 'utf8').digest('hex').toUpperCase();
+  assert.equal(signedUrl.searchParams.get('SignatureValue'), expectedCheckoutSignature,
+    'Production bridge must sign the exact tariff amount, encoded Receipt and Shp_ref with test Password #1');
 
   const buyerReturnFields = {
     OutSum: '990.00', InvId: '42', Shp_ref: bridgeClientRef
@@ -895,7 +1061,9 @@ try {
   assert.equal(previewReturn.pathname, '/');
   assert.equal(previewReturn.searchParams.get('payment'), 'success');
   assert.equal(previewReturn.searchParams.get('payment'), 'success');
-  assert.equal(previewReturn.searchParams.get('ref'), bridgeClientRef);
+  assert.equal(previewReturn.searchParams.get('id'), '42');
+  assert.equal(previewReturn.searchParams.get('ref'), bridgeClientRef,
+    'Production browser return must forward the signed Shp_ref to Preview for access recovery');
 
   // Robokassa may post the browser return to SuccessURL. A test order lives
   // only in Preview D1, so Production must validate Password #1 and redirect
@@ -910,7 +1078,9 @@ try {
   assert.equal(previewPostReturn.hostname, 'fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev');
   assert.equal(previewPostReturn.pathname, '/');
   assert.equal(previewPostReturn.searchParams.get('payment'), 'success');
-  assert.equal(previewPostReturn.searchParams.get('ref'), bridgeClientRef);
+  assert.equal(previewPostReturn.searchParams.get('id'), '42');
+  assert.equal(previewPostReturn.searchParams.get('ref'), bridgeClientRef,
+    'Production POST browser return must forward the signed Shp_ref to Preview for access recovery');
 } finally {
   globalThis.fetch = originalFetch;
 }

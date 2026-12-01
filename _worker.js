@@ -18,7 +18,6 @@ const NUTRITION_CONFIG = Object.freeze({
     Object.freeze({ id: 'dinner', title: 'Ужин', time: '19:30', kcalShare: 0.25 })
   ]),
   diets: Object.freeze(['classic', 'vegetarian', 'pescatarian', 'gluten_free', 'lactose_free']),
-  exclusions: Object.freeze(['nuts', 'eggs', 'soy', 'honey'])
 });
 const PLANS = {
   'Питание': { amount: '990.00', label: 'Fital Pro — Питание, 7 дней', days: 7, menuDays: 7 },
@@ -158,8 +157,7 @@ function profileFrom(input) {
     training: clean(input?.training, 20),
     days: Number(input?.days),
     preferences: clean(input?.preferences, 700),
-    diet: clean(input?.diet || 'classic', 30),
-    exclusions: Array.isArray(input?.exclusions) ? [...new Set(input.exclusions.map(value => clean(value, 20)).filter(value => NUTRITION_CONFIG.exclusions.includes(value)))] : []
+    diet: clean(input?.diet || 'classic', 30)
   };
   if (!profile.name) throw new Error('Укажите имя.');
   if (!['female', 'male'].includes(profile.sex)) throw new Error('Укажите пол.');
@@ -505,49 +503,48 @@ function buildSynchronizedMealText(day, mealKey) {
   };
 }
 
+function explicitAllergyMatches(text, foodId) {
+  const value = clean(text, 700).toLowerCase();
+  if (!/(аллерг|алерги)/i.test(value)) return false;
+  const rules = [
+    [/орех|миндал|грецк|арахис/, ['almonds','walnuts','peanut_butter']],
+    [/яйц|омлет/, ['egg_raw']],
+    [/соя|тофу|соев/, ['tofu']],
+    [/молок|молоч|лактоз/, ['greek_yogurt','cottage_cheese','milk_2pct','cheddar']],
+    [/рыб|морепродукт/, ['salmon_raw','cod_raw']],
+    [/глютен|пшениц|целиак/, ['oats_dry','pasta_dry','wholegrain_bread']],
+    [/(?:^|[^а-яё])м[её]д(?:а|ом|у|е)?(?=$|[^а-яё])/, []]
+  ];
+  return rules.some(([pattern, ids]) => pattern.test(value) && ids.includes(foodId));
+}
+
 function foodAllowedByPreferences(foodId, profile) {
-  const preferences = clean(profile?.preferences, 700).toLowerCase();
+  // Only explicit diet modes and clearly stated allergies are hard constraints.
+  // Ordinary likes/dislikes and legacy exclusion checkboxes are not.
   const diet = NUTRITION_CONFIG.diets.includes(profile?.diet) ? profile.diet : 'classic';
-  const exclusions = new Set(Array.isArray(profile?.exclusions) ? profile.exclusions : []);
   const blocked = new Set();
-  const groups = {
-    oats_dry: ['gluten'], pasta_dry: ['gluten'], wholegrain_bread: ['gluten'],
-    chicken_raw: ['meat','poultry'], turkey_raw: ['meat','poultry'], salmon_raw: ['fish'], cod_raw: ['fish'], egg_raw: ['eggs'],
-    greek_yogurt: ['dairy'], cottage_cheese: ['dairy'], milk_2pct: ['dairy'], cheddar: ['dairy'],
-    almonds: ['nuts'], walnuts: ['nuts'], peanut_butter: ['nuts','peanuts'], tofu: ['soy'], lentils_dry: ['legumes'], chickpeas_dry: ['legumes']
-  };
   if (diet === 'vegetarian') ['chicken_raw','turkey_raw','salmon_raw','cod_raw'].forEach(id => blocked.add(id));
   if (diet === 'pescatarian') ['chicken_raw','turkey_raw'].forEach(id => blocked.add(id));
   if (diet === 'gluten_free') ['oats_dry','pasta_dry','wholegrain_bread'].forEach(id => blocked.add(id));
   if (diet === 'lactose_free') ['greek_yogurt','cottage_cheese','milk_2pct','cheddar'].forEach(id => blocked.add(id));
-  if (exclusions.has('nuts')) ['almonds','walnuts','peanut_butter'].forEach(id => blocked.add(id));
-  if (exclusions.has('eggs')) blocked.add('egg_raw');
-  if (exclusions.has('soy')) blocked.add('tofu');
-  if (/веган|строг(ий|ая)\\s+пост|только\\s+растительн/.test(preferences)) ['chicken_raw','turkey_raw','salmon_raw','cod_raw','egg_raw','greek_yogurt','cottage_cheese','milk_2pct','cheddar'].forEach(id => blocked.add(id));
-  else if (/вегетариан|без\\s+мяса/.test(preferences)) ['chicken_raw','turkey_raw','salmon_raw','cod_raw'].forEach(id => blocked.add(id));
-  if (/глютен|целиак|пшениц/.test(preferences)) ['oats_dry','pasta_dry','wholegrain_bread'].forEach(id => blocked.add(id));
-  if (/лактоз|молочн|молок|молочк/.test(preferences)) ['greek_yogurt','cottage_cheese','milk_2pct','cheddar'].forEach(id => blocked.add(id));
-  if (/орех/.test(preferences)) ['almonds','walnuts','peanut_butter'].forEach(id => blocked.add(id));
-  if (/арахис/.test(preferences)) blocked.add('peanut_butter');
-  if (/рыб|морепродукт/.test(preferences)) ['salmon_raw','cod_raw'].forEach(id => blocked.add(id));
-  if (/яйц/.test(preferences)) blocked.add('egg_raw');
-  if (/соя/.test(preferences)) blocked.add('tofu');
-  if (/бобов|чечевиц|нут/.test(preferences)) ['lentils_dry','chickpeas_dry'].forEach(id => blocked.add(id));
-  if (/куриц/.test(preferences)) blocked.add('chicken_raw');
-  if (/индейк/.test(preferences)) blocked.add('turkey_raw');
-  if (/банан/.test(preferences)) blocked.add('banana');
-  if (/авокад/.test(preferences)) blocked.add('avocado');
-  const foodName = FOOD_CATALOG[foodId]?.name?.toLowerCase() || '';
-  const directExclusion = /(?:без|не ем|не люблю|исключить|аллерг(?:ия|ен)? на)\\s+[^.;,]{0,30}/g;
-  for (const match of preferences.matchAll(directExclusion)) {
-    const phrase = match[0];
-    if (phrase.includes('арахис') && foodId === 'peanut_butter') return false;
-    if (phrase.includes('орех') && ['almonds','walnuts','peanut_butter'].includes(foodId)) return false;
-    if ((phrase.includes('молоч') || phrase.includes('лактоз')) && groups[foodId]?.includes('dairy')) return false;
-    if ((phrase.includes('рыб') || phrase.includes('морепродукт')) && groups[foodId]?.includes('fish')) return false;
-    if (foodName && phrase.includes(foodName)) return false;
-  }
-  return !blocked.has(foodId);
+  return !blocked.has(foodId) && !explicitAllergyMatches(profile?.preferences, foodId);
+}
+
+function mealTextAllowedByPreferences(value, profile) {
+  const text = String(value || '').toLowerCase();
+  if (!/(аллерг|алерги)/i.test(clean(profile?.preferences, 700))) return true;
+  const rules = [
+    [/орех|миндал|грецк|арахис/, /орех|миндал|арахис/],
+    [/яйц|омлет/, /яйц|омлет/],
+    [/соя|тофу|соев/, /соя|тофу|соев/],
+    [/молок|молоч|лактоз/, /молок|молоч|лактоз/],
+    [/рыб|морепродукт/, /рыб|морепродукт/],
+    [/глютен|пшениц|целиак/, /глютен|пшениц/],
+    [/(?:^|[^а-яё])м[её]д(?:а|ом|у|е)?(?=$|[^а-яё])/, /(?:^|[^а-яё])м[её]д(?:а|ом|у|е)?(?=$|[^а-яё])/]
+  ];
+  return !rules.some(([allergy, ingredient]) =>
+    allergy.test(clean(profile?.preferences, 700)) && ingredient.test(text)
+  );
 }
 
 function rebalanceDayNutrition(day, targets, profile) {
@@ -600,17 +597,6 @@ function rebalanceDayNutrition(day, targets, profile) {
   return true;
 }
 
-function mealTextAllowedByPreferences(value, profile) {
-  const text = String(value || '').toLowerCase();
-  const exclusions = new Set(Array.isArray(profile?.exclusions) ? profile.exclusions : []);
-  const forbidden = [
-    [exclusions.has('nuts'), /\\b(?:орехи|миндаль|грецк(?:ий|ие) орех|арахис|арахисовая паста)\\b/i],
-    [exclusions.has('eggs'), /\\b(?:яйц(?:о|а|ами)?|омлет)\\b/i],
-    [exclusions.has('soy'), /\\b(?:соя|тофу|соевый|соевое)\\b/i],
-    [exclusions.has('honey'), /\\bм[её]д\\b/i]
-  ];
-  return !forbidden.some(([enabled, pattern]) => enabled && pattern.test(text));
-}
 
 function normalizeAndValidatePlanWeek(parsed, profile, planKey, menuDays, targets, startDay = 1) {
   if (!Array.isArray(parsed.week) || parsed.week.length !== menuDays) return null;
@@ -641,7 +627,9 @@ function normalizeAndValidatePlanWeek(parsed, profile, planKey, menuDays, target
           : 'Лёгкая общая активность: спокойная ходьба и восстановление без силовой тренировки.')
     };
     if (MEAL_KEYS.some(key => !day[key] || !day[key + 'Ingredients'] || day[key + 'Ingredients'].length < 2 || day[key + 'Ingredients'].length > 6 || day[key + 'Recipe'].length < 15)) return null;
-    if (MEAL_KEYS.some(key => day[key + 'Ingredients'].some(item => !foodAllowedByPreferences(item.foodId, profile)))) return null;
+    if (MEAL_KEYS.some(key => day[key + 'Ingredients'].some(item =>
+      !foodAllowedByPreferences(item.foodId, profile) || !mealTextAllowedByPreferences(item.name, profile)
+    ))) return null;
     if (MEAL_KEYS.some(key => !mealTextAllowedByPreferences(day[key], profile) || !mealTextAllowedByPreferences(day[key + 'Recipe'], profile))) return null;
     if (!day.workout || (includesTraining && day.trainingDay && !hasWorkoutPrescription(day.workout))) return null;
     day.nutrition = calculateDayNutrition(day);
@@ -679,7 +667,9 @@ function diagnosePlanWeekFailure(parsed, profile, planKey, menuDays, targets, st
         ingredientsValid = false;
       } else {
         day[key + 'Ingredients'] = normalizeMealIngredients(source[key + 'Ingredients']);
-        if (day[key + 'Ingredients'].some(item => !foodAllowedByPreferences(item.foodId, profile))) {
+        if (day[key + 'Ingredients'].some(item =>
+          !foodAllowedByPreferences(item.foodId, profile) || !mealTextAllowedByPreferences(item.name, profile)
+        )) {
           issues.push(dayLabel + '-' + key + '-client-food-preference-violation');
           ingredientsValid = false;
         }
@@ -1158,9 +1148,6 @@ async function generateAiPlan(profile, planKey, env) {
     ...profile,
     activity: ({ low: 'minimal', medium: 'medium', high: 'high' })[profile?.activity] || profile?.activity || 'medium',
     diet: NUTRITION_CONFIG.diets.includes(profile?.diet) ? profile.diet : 'classic',
-    exclusions: Array.isArray(profile?.exclusions)
-      ? [...new Set(profile.exclusions.filter(value => NUTRITION_CONFIG.exclusions.includes(value)))]
-      : []
   };
   const targets = nutritionTargets(profile);
   const includesTraining = planKey !== 'Питание';
@@ -1207,7 +1194,7 @@ async function generateAiPlan(profile, planKey, env) {
           }).join('; ') +
           '. Поле trainingDay должно соответствовать каждой строке выше. Сервер всё равно выставит его по расписанию. В workout на тренировочный день обязательно укажи упражнения, подходы и повторения; на день отдыха — только лёгкое восстановление. Не переноси тренировку на другой день и не добавляй лишние занятия. Распредели нагрузку безопасно, не ставь тяжёлые тренировки на одни и те же группы мышц подряд. Учитывай выбранный формат (дом, зал или смешанный); для новичка выбирай умеренную нагрузку и простые варианты.'
         : 'Тариф включает питание. Сервер самостоятельно задаст trainingDay=false. В workout указывай только лёгкую общую активность и восстановление, не составляй силовую программу.',
-      'Тип питания клиента: ' + profile.diet + '. Структурированные исключения: ' + (profile.exclusions.length ? profile.exclusions.join(', ') : 'нет') + '. Учитывай эти настройки и свободный текст предпочтений. Не включай запрещённые продукты ни в название, ни в состав блюда. Если безопасной замены нет в справочнике, не выдумывай её; сервер отклонит такой день.',
+      'Тип питания клиента: ' + profile.diet + '. Учитывай тип питания и явно указанные в свободном тексте аллергии; обычные вкусовые предпочтения не являются запретами. Не включай аллергены в название, состав и рецепт блюда. Если безопасной замены нет в справочнике, не выдумывай её; сервер отклонит такой день.',
       'Рацион должен быть из доступных продуктов, с простыми блюдами и без экстремальных ограничений.',
       'Не диагностируй болезни, не назначай лечение и не давай рекомендаций по отмене лекарств. При заболеваниях, беременности, расстройствах пищевого поведения или противопоказаниях направляй к врачу.',
       'ДАННЫЕ КЛИЕНТА: ' + JSON.stringify({ ...profile, name: 'Клиент' }),
@@ -1410,9 +1397,11 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
 
   const clientRef = crypto.randomUUID().replaceAll('-', '');
   const now = new Date().toISOString();
+  // Test orders keep the real tariff amount; only the payment mode is simulated.
+  const checkoutAmount = product.amount;
   const order = await env.DB.prepare(
     'INSERT INTO pending_orders (client_ref,plan,amount,customer_contact,profile_json,plan_json,status,created_at,updated_at,pd_consent_at,pd_policy_version,offer_accepted_at,offer_version,is_test) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING inv_id'
-  ).bind(clientRef, planKey, product.amount, contact, JSON.stringify(profile), JSON.stringify(plan), 'pending', now, now, now, '2026-11-23', now, '2026-11-21', testMode ? 1 : 0).first();
+  ).bind(clientRef, planKey, checkoutAmount, contact, JSON.stringify(profile), JSON.stringify(plan), 'pending', now, now, now, '2026-11-23', now, '2026-11-21', testMode ? 1 : 0).first();
   const invId = Number(order?.inv_id);
   if (!Number.isSafeInteger(invId) || invId < 1) {
     throw new Error('Не удалось сохранить заказ. Попробуйте ещё раз.');
@@ -1421,8 +1410,8 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
   let confirmationUrl;
   if (previewBridge) {
     const bridgeResponse = await callProductionTestBridge(bridgeAccessKey, {
-      action: 'sign_checkout', inv_id: invId, client_ref: clientRef, plan: planKey
-    });
+      action: 'sign_checkout', inv_id: invId, client_ref: clientRef, plan: planKey, amount: checkoutAmount
+    }, env);
     if (!bridgeResponse.ok || !bridgeResponse.confirmation_url) {
       console.error('Fital Pro Preview could not obtain a Robokassa test URL:', clean(bridgeResponse.error, 180));
       return json({ error: 'Не удалось подготовить тестовую ссылку Robokassa через защищённый Production-мост. Заказ сохранён без оплаты; повторите попытку позже.' }, 503);
@@ -1432,7 +1421,7 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
     const merchant = clean(env.ROBOKASSA_MERCHANT_LOGIN, 120);
     const params = new URLSearchParams();
     params.set('MerchantLogin', merchant);
-    params.set('OutSum', product.amount);
+    params.set('OutSum', checkoutAmount);
     params.set('InvId', String(invId));
     params.set('Description', product.label);
     const receipt = { items: [{
@@ -1446,10 +1435,10 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
       forceTestMode, requestUrl: request.url, clientRef
     });
     const signature = buildRobokassaPaymentSignature({
-      merchant, outSum: product.amount, invId, receipt: receiptForSignature,
+      merchant, outSum: checkoutAmount, invId, receipt: receiptForSignature,
       successUrl2, failUrl2, password1, clientRef
     });
-    params.set('SignatureValue', signature);
+    params.set('SignatureValue', testMode ? signature.toUpperCase() : signature);
     params.set('Shp_ref', clientRef);
     if (testMode) params.set('IsTest', '1');
     confirmationUrl = 'https://auth.robokassa.ru/Merchant/Index.aspx?' + params.toString();
@@ -1467,6 +1456,8 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
       aiProviders: plan.aiProviders || [],
       calories: plan.calories,
       protein: plan.protein,
+      fat: plan.fat,
+      carbs: plan.carbs,
       firstDay: plan.week[0],
       trainingIncluded: plan.trainingIncluded,
       durationDays: plan.durationDays
@@ -1564,6 +1555,104 @@ async function aiPlanDiagnostic(request, env) {
   });
 }
 
+async function testProductionBridge(request, env) {
+  if (request.method !== 'POST') {
+    return json({ ok: false, code: 'bridge_wrong_method', error: 'Используйте POST для проверки Production-моста.' }, 405);
+  }
+  const suppliedKey = clean(request.headers.get('X-Fital-Test-Key'), 256);
+  if (env?.FITALPRO_PREVIEW_CI !== '1' ||
+      env?.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE !== '1') {
+    return json({
+      ok: false,
+      code: 'preview_bridge_not_configured',
+      error: 'Этот Preview Worker не настроен для защищённой проверки Production-моста. Заказы и оплата не создавались.'
+    }, 503);
+  }
+  if (!suppliedKey) {
+    const transport = await callProductionTestBridge('', { action: 'authorize' }, env);
+    if (transport.code === 'invalid_access_key' && Number(transport.status) === 401) {
+      return json({
+        ok: true,
+        bridge: 'reachable',
+        authentication: 'challenge_received',
+        payment_created: false,
+        d1_written: false,
+        ai_called: false,
+        message: 'Preview Worker успешно достиг Production-моста через Service Binding. Production вернул ожидаемый отказ без ключа; заказ и платёж не создавались.'
+      });
+    }
+    return json({
+      ok: false,
+      code: transport.code || 'bridge_transport_unverified',
+      upstream_status: Number(transport.status || 0),
+      error: 'Preview Worker не получил ожидаемый JSON-ответ от Production-моста.'
+    }, 503);
+  }
+  const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' }, env);
+  if (!authorized.ok) {
+    const status = ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production',
+      'bridge_wrong_method', 'bridge_non_json_response', 'bridge_rejected'].includes(authorized.code) ? 503 : 401;
+    return json({
+      ok: false,
+      code: authorized.code || 'bridge_rejected',
+      upstream_status: Number(authorized.status || 0),
+      error: previewBridgeAuthorizationError(authorized)
+    }, status);
+  }
+
+  // Authentication alone does not prove that the configured Robokassa test
+  // credentials can sign a checkout and its ResultURL. Exercise both signer
+  // operations with a non-existent sentinel order; this performs no D1 write,
+  // creates no payment and never calls AI or opens the Robokassa page.
+  const probe = {
+    inv_id: 1,
+    client_ref: '00000000000000000000000000000000',
+    plan: 'Питание',
+    amount: '990.00'
+  };
+  const checkoutSigner = await callProductionTestBridge(suppliedKey, { action: 'sign_checkout', ...probe }, env);
+  if (!checkoutSigner.ok || !checkoutSigner.confirmation_url) {
+    const status = ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production',
+      'bridge_wrong_method', 'bridge_non_json_response', 'bridge_rejected'].includes(checkoutSigner.code) ? 503 : 502;
+    return json({
+      ok: false,
+      code: checkoutSigner.code || 'checkout_signing_unavailable',
+      error: 'Production-мост доступен, но не смог проверить подпись тестового платежа. Проверьте конфигурацию тестовых реквизитов Robokassa; секреты не меняйте.'
+    }, status);
+  }
+  let signedCheckout;
+  try { signedCheckout = new URL(checkoutSigner.confirmation_url); }
+  catch { return json({ ok: false, code: 'invalid_checkout_signer_response', error: 'Production вернул некорректную ссылку тестовой оплаты.' }, 502); }
+  if (signedCheckout.hostname !== 'auth.robokassa.ru' ||
+      signedCheckout.searchParams.get('IsTest') !== '1' ||
+      signedCheckout.searchParams.get('OutSum') !== probe.amount ||
+      !signedCheckout.searchParams.get('SignatureValue') ||
+      !signedCheckout.searchParams.get('Receipt') ||
+      signedCheckout.searchParams.get('Shp_ref') !== probe.client_ref) {
+    return json({ ok: false, code: 'invalid_checkout_signer_response', error: 'Production вернул некорректные параметры тестовой подписи Robokassa.' }, 502);
+  }
+  const resultSigner = await callProductionTestBridge(suppliedKey, { action: 'sign_result', ...probe }, env);
+  if (!resultSigner.ok || !/^[a-f0-9]{32}$/i.test(clean(resultSigner.signature, 64))) {
+    const status = ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production',
+      'bridge_wrong_method', 'bridge_non_json_response', 'bridge_rejected'].includes(resultSigner.code) ? 503 : 502;
+    return json({
+      ok: false,
+      code: resultSigner.code || 'result_signing_unavailable',
+      error: 'Production-мост доступен, но не смог проверить подпись ResultURL. Проверьте тестовый Password #2 в активной версии Worker; секреты не меняйте.'
+    }, status);
+  }
+  return json({
+    ok: true,
+    bridge: 'reachable',
+    checkout_signing: true,
+    result_signing: true,
+    payment_created: false,
+    ai_called: false,
+    d1_written: false,
+    message: 'Production-мост и обе тестовые подписи Robokassa проверены. Заказ, платёж и записи в D1 не создавались; ИИ не вызывался.'
+  });
+}
+
 async function testCheckout(request, env) {
   const suppliedKey = clean(request.headers.get('X-Fital-Test-Key'), 256);
   if (!suppliedKey || env?.FITALPRO_PREVIEW_CI !== '1') {
@@ -1571,8 +1660,8 @@ async function testCheckout(request, env) {
   }
   const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
   if (bridgeMode) {
-    const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
-    if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, ['bridge_unreachable', 'bridge_secret_missing'].includes(authorized.code) ? 503 : 401);
+    const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' }, env);
+    if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production', 'bridge_wrong_method', 'bridge_non_json_response', 'bridge_rejected'].includes(authorized.code) ? 503 : 401);
   } else {
     const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
     if (!expectedKey || !sameHash(md5(expectedKey), md5(suppliedKey)) ||
@@ -1590,8 +1679,8 @@ async function completeTestCheckout(request, env) {
   }
   const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
   if (bridgeMode) {
-    const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
-    if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, ['bridge_unreachable', 'bridge_secret_missing'].includes(authorized.code) ? 503 : 401);
+    const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' }, env);
+    if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production', 'bridge_wrong_method', 'bridge_non_json_response', 'bridge_rejected'].includes(authorized.code) ? 503 : 401);
   } else {
     const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
     if (!expectedKey || !sameHash(md5(expectedKey), md5(suppliedKey)) || !robokassaPassword(env, 2, true)) {
@@ -1622,7 +1711,7 @@ async function completeTestCheckout(request, env) {
     const signedResult = await callProductionTestBridge(suppliedKey, {
       action: 'sign_result', inv_id: Number(order.inv_id), client_ref: order.client_ref,
       plan: order.plan, amount: String(order.amount)
-    });
+    }, env);
     if (!signedResult.ok || !signedResult.signature) {
       return json({ error: 'Production не смог подписать внутреннее тестовое уведомление.' }, 503);
     }
@@ -1661,20 +1750,43 @@ function isProductionWorkerRequest(request) {
 }
 const PREVIEW_ROBOKASSA_CALLBACK_URL = 'https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback';
 
-async function callProductionTestBridge(accessKey, payload) {
+async function callProductionTestBridge(accessKey, payload, env) {
   const key = clean(accessKey, 256);
-  if (!key) return { ok: false };
+  // An empty key is allowed only for a read-only authorize challenge. It lets
+  // Preview prove transport reachability without exposing or using credentials.
+  if (!key && payload?.action !== 'authorize') return { ok: false };
   try {
-    const response = await fetch(PRODUCTION_TEST_BRIDGE_URL, {
+    const headers = { 'content-type': 'application/json' };
+    if (key) headers.authorization = 'Bearer ' + key;
+    const bridgeRequest = {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
+      headers,
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15000)
-    });
-    const data = await response.json().catch(() => ({}));
+    };
+    // Worker Previews cannot reliably reach another Worker on workers.dev
+    // through global fetch. This Preview-only service binding targets the
+    // deployed Production Worker directly and leaves Production config intact.
+    const response = env?.PRODUCTION_ROBOKASSA_BRIDGE
+      ? await env.PRODUCTION_ROBOKASSA_BRIDGE.fetch(new Request(PRODUCTION_TEST_BRIDGE_URL, bridgeRequest))
+      : await fetch(PRODUCTION_TEST_BRIDGE_URL, bridgeRequest);
+    const contentType = response.headers.get('content-type') || '';
+    let data = {};
+    if (contentType.toLowerCase().includes('application/json')) {
+      data = await response.json().catch(() => ({}));
+    } else {
+      // A Cloudflare edge 404/1101 page is not the Worker JSON response.
+      // Keep only safe metadata; never expose or log the response body.
+      return {
+        ok: false,
+        code: 'bridge_non_json_response',
+        status: response.status,
+        content_type: clean(contentType, 100) || 'unknown'
+      };
+    }
     if (response.ok && data?.ok === true) return data;
     const code = clean(data?.code, 48) || (response.status === 401 ? 'invalid_access_key' : 'bridge_rejected');
-    return { ok: false, code, status: response.status };
+    return { ok: false, code, status: response.status, content_type: clean(contentType, 100) };
   } catch (error) {
     console.error('Fital Pro Production test bridge request failed:', clean(error?.message, 160));
     return { ok: false, code: 'bridge_unreachable' };
@@ -1685,13 +1797,26 @@ function previewBridgeAuthorizationError(result) {
   if (result?.code === 'bridge_unreachable') {
     return 'Не удалось связаться с Production-мостом. Проверьте доступность Worker; ключ и пароли не меняйте.';
   }
+  if (result?.code === 'bridge_not_production') {
+    return 'Production-мост доступен, но Worker отклонил его как нерабочий режим: ROBOKASSA_IS_TEST не равно 0. Нужна проверка активной конфигурации Worker; секреты не меняйте.';
+  }
+  if (result?.code === 'bridge_wrong_method') {
+    return 'Production-мост получил неверный HTTP-метод. Это ошибка маршрутизации Worker; секреты не меняйте.';
+  }
   if (result?.code === 'bridge_secret_missing') {
-    return 'В Production Worker отсутствует секрет ROBOKASSA_TEST_ACCESS_KEY. Тестовые пароли Robokassa здесь ни при чём.';
+    return 'В Production Worker отсутствует секрет ROBOKASSA_TEST_ACCESS_KEY. Секреты не меняйте; требуется проверка привязки секрета к активной версии.';
   }
   if (result?.code === 'invalid_access_key') {
-    return 'Production-мост отклонил ключ доступа. Нужен тот же ключ, который сохранён в ROBOKASSA_TEST_ACCESS_KEY; пароли Robokassa не подходят.';
+    return 'Production-мост отклонил ключ доступа (HTTP 401). Пароли Robokassa не меняйте.';
   }
-  return 'Production-мост отклонил запрос (HTTP ' + Number(result?.status || 0) + '). Секреты не меняйте; требуется диагностика ответа Worker.';
+  if (result?.code === 'bridge_non_json_response') {
+    return 'Production URL вернул не ответ Worker в JSON: HTTP ' + Number(result?.status || 0) +
+      ', Content-Type: ' + (clean(result?.content_type, 100) || 'не указан') +
+      '. Вероятен отказ маршрутизации/Cloudflare до обработчика Worker; секреты не меняйте.';
+  }
+  return 'Production-мост отклонил запрос: ' + (clean(result?.code, 48) || 'код не получен') +
+    ' (HTTP ' + Number(result?.status || 0) + '). Content-Type: ' +
+    (clean(result?.content_type, 100) || 'не указан') + '. Секреты не меняйте.';
 }
 
 async function productionTestBridge(request, env) {
@@ -1700,10 +1825,10 @@ async function productionTestBridge(request, env) {
   // Worker-to-Worker fetches can be presented through an internal host alias.
   // Preview deployments always set ROBOKASSA_IS_TEST=1 and remain denied.
   if (request.method !== 'POST') {
-    return json({ ok: false, code: 'bridge_wrong_method' }, 404);
+    return json({ ok: false, code: 'bridge_wrong_method', error: 'Use POST for the internal test bridge.' }, 405, { Allow: 'POST' });
   }
   if (env?.ROBOKASSA_IS_TEST !== '0') {
-    return json({ ok: false, code: 'bridge_not_production' }, 404);
+    return json({ ok: false, code: 'bridge_not_production', error: 'The internal test bridge is available only on the existing Production Worker.' }, 503);
   }
   const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
   const authorization = request.headers.get('authorization') || '';
@@ -1725,11 +1850,11 @@ async function productionTestBridge(request, env) {
       !/^[a-f0-9]{32}$/i.test(clientRef)) {
     return json({ error: 'Invalid test order details' }, 400);
   }
+  if (amount !== product.amount) return json({ error: 'Test amount mismatch' }, 400);
   if (action === 'sign_result') {
-    if (amount !== product.amount) return json({ error: 'Test amount mismatch' }, 400);
     const password2 = robokassaPassword(env, 2, true);
     if (!password2) return json({ error: 'Test Password #2 is not configured in Production' }, 503);
-    const fields = { OutSum: product.amount, InvId: String(invId), Shp_ref: clientRef };
+    const fields = { OutSum: amount, InvId: String(invId), Shp_ref: clientRef };
     return json({ ok: true, signature: robokassaResultSignature(fields.OutSum, fields.InvId, password2, fields) });
   }
   if (action !== 'sign_checkout') return json({ error: 'Unsupported bridge action' }, 400);
@@ -1738,7 +1863,7 @@ async function productionTestBridge(request, env) {
   if (!merchant || !password1) return json({ error: 'Test checkout credentials are not configured in Production' }, 503);
   const params = new URLSearchParams();
   params.set('MerchantLogin', merchant);
-  params.set('OutSum', product.amount);
+  params.set('OutSum', amount);
   params.set('InvId', String(invId));
   params.set('Description', product.label);
   const receipt = { items: [{
@@ -1748,11 +1873,9 @@ async function productionTestBridge(request, env) {
   const receiptForSignature = setRobokassaReceiptParameter(params, JSON.stringify(receipt));
   params.set('Culture', 'ru');
   params.set('Encoding', 'utf-8');
-  const signature = buildRobokassaPaymentSignature({
-    merchant, outSum: product.amount, invId, receipt: receiptForSignature,
-    password1, clientRef
-  });
-  params.set('SignatureValue', signature);
+  params.set('SignatureValue', buildRobokassaPaymentSignature({
+    merchant, outSum: amount, invId, receipt: receiptForSignature, password1, clientRef
+  }).toUpperCase());
   params.set('Shp_ref', clientRef);
   params.set('IsTest', '1');
   return json({ ok: true, confirmation_url: 'https://auth.robokassa.ru/Merchant/Index.aspx?' + params.toString() });
@@ -1798,7 +1921,7 @@ async function receivePreviewRobokassaCallback(request, env) {
   if (request.method !== 'POST' || env?.FITALPRO_PREVIEW_CI !== '1') return plain('Not found', 404);
   const authorization = request.headers.get('authorization') || '';
   const suppliedKey = authorization.startsWith('Bearer ') ? clean(authorization.slice(7), 256) : '';
-  const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
+  const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' }, env);
   if (!authorized.ok) return plain('Not found', 404);
   return await robokassaWebhook(request, env, { signatureVerifiedByProduction: true });
 }
@@ -1833,7 +1956,11 @@ async function robokassaWebhook(request, env, options = {}) {
   }
 
   const suppliedRef = getField(values, 'Shp_ref');
-  if (!suppliedRef || suppliedRef !== order.client_ref) return plain('Order reference mismatch', 400);
+  // Every server-side ResultURL must identify the exact pending order.
+  // Test-mode callbacks are not exempt: the bridge signs and forwards Shp_ref too.
+  if (!suppliedRef || suppliedRef !== order.client_ref) {
+    return plain('Order reference mismatch', 400);
+  }
   const paidAmount = Number(outSum);
   if (!Number.isFinite(paidAmount) || Math.abs(paidAmount - Number(order.amount)) > 0.001) {
     return plain('Payment amount mismatch', 400);
@@ -1878,6 +2005,9 @@ async function paymentStatus(request, env) {
   const url = new URL(request.url);
   const ref = clean(url.searchParams.get('ref'), 80);
   const invId = Number(url.searchParams.get('id'));
+  if (ref && !/^[a-f0-9]{32}$/i.test(ref)) {
+    return json({ error: 'Некорректный идентификатор заказа.' }, 400);
+  }
   let order;
   if (ref) {
     order = await env.DB.prepare('SELECT * FROM pending_orders WHERE client_ref=?').bind(ref).first();
@@ -1888,9 +2018,16 @@ async function paymentStatus(request, env) {
   }
   if (!order) return json({ status: 'pending' });
   const checkoutCookieName = 'fitalpro_checkout_' + order.client_ref;
-  const checkoutCookies = (request.headers.get('Cookie') || '').split(';').map(item => item.trim());
+  const checkoutCookies = (request.headers.get('Cookie') || '').split(';').map(item => item.trim()).filter(Boolean);
+  const hasOrderCookie = checkoutCookies.some(item => item.startsWith(checkoutCookieName + '='));
   const checkoutCookie = checkoutCookies.find(item => item.startsWith(checkoutCookieName + '='))?.slice(checkoutCookieName.length + 1) || '';
-  if (checkoutCookie !== order.client_ref) return json({ status: 'pending' });
+  // A UUIDv4 client_ref has 122 random bits and is itself a bearer recovery credential. Permit
+  // status recovery by that exact reference when browser cookies were cleared,
+  // but preserve strict cookie matching whenever the browser sends this order's cookie.
+  // Invoice-ID-only lookups still require the HttpOnly checkout cookie.
+  if ((hasOrderCookie && checkoutCookie !== order.client_ref) || (!ref && checkoutCookie !== order.client_ref)) {
+    return json({ status: 'pending' });
+  }
   // Release the token only after the webhook has saved both the profile and full plan.
   // This prevents a partially completed activation from opening an empty cabinet.
   const subscription = await env.DB.prepare(
@@ -2004,6 +2141,11 @@ async function verifyGitHubActionsOidc(request, env, mode = 'production') {
           claims.ref === 'refs/pull/59/merge' &&
           claims.workflow_ref === repository + '/.github/workflows/ci.yml@refs/pull/59/merge' &&
           claims.head_ref === 'fix/robokassa-test-completion-check'
+        ) ||
+        (
+          claims.ref === 'refs/pull/63/merge' &&
+          claims.workflow_ref === repository + '/.github/workflows/pull-request-checks.yml@refs/pull/63/merge' &&
+          claims.head_ref === 'fix/robokassa-test-reference-flow'
         )
       );
     if (header.alg !== 'RS256' || !header.kid ||
@@ -2124,17 +2266,21 @@ async function aiDataFlowDiagnostic(request, env) {
     const successUrl2 = encodeURIComponent(confirmation.searchParams.get('SuccessUrl2') || '');
     const failUrl2 = encodeURIComponent(confirmation.searchParams.get('FailUrl2') || '');
     const paymentSignature = confirmation.searchParams.get('SignatureValue') || '';
+    const receiptJson = JSON.stringify({ items: [{
+      name: PLANS[planKey].label.slice(0, 128), quantity: 1, sum: Number(PLANS[planKey].amount),
+      payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
+    }] });
+    const receiptForSignature = encodeURIComponent(receiptJson);
     const expectedPaymentSignature = buildRobokassaPaymentSignature({
-      merchant: 'FitalPro-CI',
-      outSum,
-      invId,
-      successUrl2,
-      failUrl2,
-      password1: testPassword1,
-      clientRef
-    });
-    if (!Number.isSafeInteger(invId) || invId < 1 || !sameHash(paymentSignature, expectedPaymentSignature) ||
-        confirmation.searchParams.get('Shp_ref') !== clientRef || confirmation.searchParams.get('IsTest') !== '1') {
+      merchant: 'FitalPro-CI', outSum, invId, receipt: receiptForSignature,
+      password1: testPassword1, clientRef
+    }).toUpperCase();
+    if (!Number.isSafeInteger(invId) || invId < 1 || outSum !== PLANS[planKey].amount ||
+        !sameHash(paymentSignature, expectedPaymentSignature) ||
+        confirmation.searchParams.get('Shp_ref') !== clientRef ||
+        confirmation.searchParams.get('Receipt') !== receiptForSignature ||
+        confirmation.searchParams.get('IsTest') !== '1' ||
+        confirmation.searchParams.get('Description') !== PLANS[planKey].label) {
       throw new Error('Тестовый checkout сформировал некорректную подпись или параметры Robokassa.');
     }
 
@@ -2622,7 +2768,7 @@ export default {
     const url = new URL(request.url);
     try {
       const previewDiagnosticPath = ['/api/ai-diagnostic', '/api/ai-data-flow-diagnostic'].includes(url.pathname);
-      const previewTestPath = ['/api/checkout-test', '/api/checkout-test/complete'].includes(url.pathname);
+      const previewTestPath = ['/api/checkout-test', '/api/checkout-test/complete', '/api/checkout-test/bridge-check'].includes(url.pathname);
       const previewWebhookPath = ['/webhooks/robokassa', '/internal/robokassa-test-callback', '/'].includes(url.pathname) &&
         ['GET', 'POST'].includes(request.method);
       const canonicalProductionBridgePath = url.pathname === '/internal/robokassa-test-bridge' &&
@@ -2653,12 +2799,17 @@ export default {
           // two isolated databases can independently allocate the same number.
           if (isProductionWorkerRequest(request)) {
             const testPassword1 = robokassaPassword(env, 1, true);
-            const returnedRef = getField(callbackFields, 'Shp_ref');
-            if (testPassword1 && /^[a-f0-9]{32}$/i.test(returnedRef) &&
+            if (testPassword1 &&
                 verifyRobokassaResultSignature(outSum, invId, testPassword1, callbackFields, receivedSignature)) {
               const previewReturn = new URL('https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev/');
               previewReturn.searchParams.set('payment', 'success');
-              previewReturn.searchParams.set('ref', returnedRef);
+              previewReturn.searchParams.set('id', String(invId));
+              const suppliedRef = getField(callbackFields, 'Shp_ref');
+              // Carry the signed order reference to Preview so payment recovery
+              // can use the high-entropy ref even when checkout cookies are absent.
+              if (/^[a-f0-9]{32}$/i.test(suppliedRef)) {
+                previewReturn.searchParams.set('ref', suppliedRef);
+              }
               return Response.redirect(previewReturn.toString(), 303);
             }
           }
@@ -2675,16 +2826,20 @@ export default {
           if (password1 && verifyRobokassaResultSignature(outSum, invId, password1, callbackFields, receivedSignature)) {
             if (request.method === 'POST') {
               const suppliedRef = getField(callbackFields, 'Shp_ref');
-              if (!suppliedRef || suppliedRef !== order.client_ref) {
+              if (Number(order.is_test) !== 1 && (!suppliedRef || suppliedRef !== order.client_ref)) {
                 return plain('Order reference mismatch', 400);
               }
-              // Static assets accept the buyer's return as GET. Preserve a
-              // configured payment=fail marker and add the private order ref
-              // so the homepage can poll paymentStatus. Password #1 itself
-              // never changes payment or subscription state.
+              // Password #1 is only a browser return. It never activates payment.
               const redirectUrl = new URL(request.url);
               redirectUrl.pathname = '/';
-              redirectUrl.searchParams.set('ref', order.client_ref);
+              if (Number(order.is_test) === 1) {
+                redirectUrl.searchParams.set('id', String(order.inv_id));
+                if (/^[a-f0-9]{32}$/i.test(suppliedRef)) {
+                  redirectUrl.searchParams.set('ref', suppliedRef);
+                }
+              } else {
+                redirectUrl.searchParams.set('ref', order.client_ref);
+              }
               return Response.redirect(redirectUrl.toString(), 303);
             }
             // A valid Password #1 GET is a browser redirect, not a notification.
@@ -2714,10 +2869,11 @@ export default {
       }
       if (url.pathname === '/api/ai-diagnostic' && request.method === 'POST') return await aiPlanDiagnostic(request, env);
       if (url.pathname === '/api/ai-data-flow-diagnostic' && request.method === 'POST') return await aiDataFlowDiagnostic(request, env);
+      if (url.pathname === '/api/checkout-test/bridge-check') return await testProductionBridge(request, env);
       if (url.pathname === '/api/checkout-test' && request.method === 'POST') return await testCheckout(request, env);
       if (url.pathname === '/api/checkout-test/complete' && request.method === 'POST') return await completeTestCheckout(request, env);
       if (url.pathname === '/api/checkout' && request.method === 'POST') return await checkout(request, env);
-      if (url.pathname === '/internal/robokassa-test-bridge' && request.method === 'POST') return await productionTestBridge(request, env);
+      if (url.pathname === '/internal/robokassa-test-bridge') return await productionTestBridge(request, env);
       if (url.pathname === '/internal/robokassa-test-callback' && request.method === 'POST') {
         return await receivePreviewRobokassaCallback(request, env);
       }
@@ -2743,4 +2899,4 @@ export default {
   }
 };
 
-export { setRobokassaReceiptParameter, buildRobokassaPaymentSignature, setRobokassaRedirectParameters, robokassaResultSignature, verifyRobokassaResultSignature, robokassaWebhook, paymentStatus, testCheckout, completeTestCheckout, aiPlanDiagnostic, aiDataFlowDiagnostic, generateAiPlan, generateCatalogFallbackPlan, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, rebalanceDayNutrition, foodAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal };
+export { setRobokassaReceiptParameter, buildRobokassaPaymentSignature, setRobokassaRedirectParameters, robokassaResultSignature, verifyRobokassaResultSignature, robokassaWebhook, paymentStatus, testCheckout, completeTestCheckout, aiPlanDiagnostic, aiDataFlowDiagnostic, generateAiPlan, generateCatalogFallbackPlan, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, normalizeAndValidatePlanWeek, rebalanceDayNutrition, foodAllowedByPreferences, mealTextAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal };

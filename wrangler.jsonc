@@ -44,6 +44,12 @@
         "database_name": "fital-pro-preview-db",
         "database_id": "54bd4cbb-f267-4c1e-af16-cdc9b24953c1"
       }
+    ],
+    "services": [
+      {
+        "binding": "PRODUCTION_ROBOKASSA_BRIDGE",
+        "service": "red-waterfall-2af8"
+      }
     ]
   },
   "observability": {
