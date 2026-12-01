@@ -295,6 +295,8 @@ assert.equal(mealTextAllowedByPreferences('Овсянка с миндалём', 
   'an explicitly stated nut allergy must reject matching meal text');
 assert.equal(foodAllowedByPreferences('peanut_butter', { preferences: 'не люблю арахис' }), true,
   'a taste preference must not become a hidden ingredient exclusion');
+assert.equal(mealTextAllowedByPreferences('Чай с мёдом', { preferences: 'аллергия на мёд' }), false,
+  'an explicitly stated honey allergy must reject matching recipe text');
 assert.equal(foodAllowedByPreferences('chicken_raw', { diet: 'vegetarian' }), false,
   'an explicitly selected vegetarian diet must remain respected');
 assert.equal(foodAllowedByPreferences('salmon_raw', { diet: 'vegetarian' }), false,
