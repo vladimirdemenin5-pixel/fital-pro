@@ -159,6 +159,66 @@ jobs:
             throw new Error('Unexpected read-only Production bridge probe response: HTTP ' + status + ' ' + JSON.stringify(data));
           }
           NODE
+      - name: Read-only audit of the previously paid Robokassa test order in Preview D1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FITALPRO_EXPECTED_CLIENT_REF_SHA256: 8c8093c186c5440282966655a7b7e418371749c286f997283c3d47257c5a455c
+        run: |
+          set -euo pipefail
+          sql="SELECT po.inv_id,po.plan,po.amount,po.status AS order_status,po.is_test,po.client_ref,
+            (SELECT COUNT(*) FROM payments p WHERE p.id='robokassa-test-' || po.inv_id AND p.status='succeeded') AS payment_succeeded,
+            (SELECT COUNT(*) FROM subscriptions s WHERE s.client_ref=po.client_ref AND s.status='active') AS active_subscription,
+            (SELECT COUNT(*) FROM profiles p JOIN subscriptions s ON s.access_token=p.access_token WHERE s.client_ref=po.client_ref AND s.status='active') AS profile_saved,
+            (SELECT COUNT(*) FROM weekly_plans w JOIN subscriptions s ON s.access_token=w.access_token WHERE s.client_ref=po.client_ref AND s.status='active') AS full_plan_saved
+            FROM pending_orders po WHERE po.inv_id=1;"
+          result="$(npx wrangler d1 execute fital-pro-preview-db --remote --command "$sql" --json)"
+          printf '%s' "$result" | node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          let input = '';
+          for await (const chunk of process.stdin) input += chunk;
+          const root = JSON.parse(input);
+          const rows = [];
+          const visit = value => {
+            if (!value || typeof value !== 'object') return;
+            if (Array.isArray(value)) {
+              for (const item of value) visit(item);
+              return;
+            }
+            if (Array.isArray(value.results)) {
+              for (const row of value.results) if (row && typeof row === 'object') rows.push(row);
+            }
+            for (const [key, child] of Object.entries(value)) if (key !== 'results') visit(child);
+          };
+          visit(root);
+          const row = rows.find(item => Number(item.inv_id) === 1);
+          if (!row) {
+            console.log(JSON.stringify({ found: false, inv_id: 1, database: 'fital-pro-preview-db' }));
+            throw new Error('The previous Robokassa inv_id=1 order is not present in the isolated Preview D1.');
+          }
+          const refHash = createHash('sha256').update(String(row.client_ref || ''), 'utf8').digest('hex');
+          const referenceMatches = refHash === process.env.FITALPRO_EXPECTED_CLIENT_REF_SHA256;
+          const audit = {
+            found: true,
+            referenceMatchesRobokassaEmail: referenceMatches,
+            plan: row.plan,
+            amount: row.amount,
+            isTest: Number(row.is_test) === 1,
+            orderStatus: row.order_status,
+            paymentSucceeded: Number(row.payment_succeeded) > 0,
+            activeSubscription: Number(row.active_subscription) > 0,
+            profileSaved: Number(row.profile_saved) > 0,
+            fullPlanSaved: Number(row.full_plan_saved) > 0
+          };
+          console.log(JSON.stringify(audit));
+          if (!referenceMatches || audit.plan !== 'Питание' || Number(row.amount) !== 990 ||
+              !audit.isTest || audit.orderStatus !== 'paid' || !audit.paymentSucceeded ||
+              !audit.activeSubscription || !audit.profileSaved || !audit.fullPlanSaved) {
+            throw new Error('The historical Robokassa test order is not fully linked to an active Preview subscription and complete cabinet plan.');
+          }
+          console.log('PASS: Robokassa email Shp_ref matches inv_id=1; payment, subscription, profile and full plan are present in Preview D1.');
+          NODE
+
       - name: Confirm Production is not deployed
         run: 'echo "PR #63 deployment used wrangler preview only; the bridge probe was unauthenticated and read-only; no Production deploy or D1 migration was run."'
 
