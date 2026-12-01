@@ -643,7 +643,9 @@ function normalizeAndValidatePlanWeek(parsed, profile, planKey, menuDays, target
           : 'Лёгкая общая активность: спокойная ходьба и восстановление без силовой тренировки.')
     };
     if (MEAL_KEYS.some(key => !day[key] || !day[key + 'Ingredients'] || day[key + 'Ingredients'].length < 2 || day[key + 'Ingredients'].length > 6 || day[key + 'Recipe'].length < 15)) return null;
-    if (MEAL_KEYS.some(key => day[key + 'Ingredients'].some(item => !foodAllowedByPreferences(item.foodId, profile)))) return null;
+    if (MEAL_KEYS.some(key => day[key + 'Ingredients'].some(item =>
+      !foodAllowedByPreferences(item.foodId, profile) || !mealTextAllowedByPreferences(item.name, profile)
+    ))) return null;
     if (MEAL_KEYS.some(key => !mealTextAllowedByPreferences(day[key], profile) || !mealTextAllowedByPreferences(day[key + 'Recipe'], profile))) return null;
     if (!day.workout || (includesTraining && day.trainingDay && !hasWorkoutPrescription(day.workout))) return null;
     day.nutrition = calculateDayNutrition(day);
@@ -681,7 +683,9 @@ function diagnosePlanWeekFailure(parsed, profile, planKey, menuDays, targets, st
         ingredientsValid = false;
       } else {
         day[key + 'Ingredients'] = normalizeMealIngredients(source[key + 'Ingredients']);
-        if (day[key + 'Ingredients'].some(item => !foodAllowedByPreferences(item.foodId, profile))) {
+        if (day[key + 'Ingredients'].some(item =>
+          !foodAllowedByPreferences(item.foodId, profile) || !mealTextAllowedByPreferences(item.name, profile)
+        )) {
           issues.push(dayLabel + '-' + key + '-client-food-preference-violation');
           ingredientsValid = false;
         }
@@ -2905,4 +2909,4 @@ export default {
   }
 };
 
-export { setRobokassaReceiptParameter, buildRobokassaPaymentSignature, setRobokassaRedirectParameters, robokassaResultSignature, verifyRobokassaResultSignature, robokassaWebhook, paymentStatus, testCheckout, completeTestCheckout, aiPlanDiagnostic, aiDataFlowDiagnostic, generateAiPlan, generateCatalogFallbackPlan, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, rebalanceDayNutrition, foodAllowedByPreferences, mealTextAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal };
+export { setRobokassaReceiptParameter, buildRobokassaPaymentSignature, setRobokassaRedirectParameters, robokassaResultSignature, verifyRobokassaResultSignature, robokassaWebhook, paymentStatus, testCheckout, completeTestCheckout, aiPlanDiagnostic, aiDataFlowDiagnostic, generateAiPlan, generateCatalogFallbackPlan, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, normalizeAndValidatePlanWeek, rebalanceDayNutrition, foodAllowedByPreferences, mealTextAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal };
