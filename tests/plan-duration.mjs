@@ -280,67 +280,23 @@ assert.equal(foodFitsMeal('cod_raw', 'snack'), false, 'fish must not be auto-add
 assert.equal(foodFitsMeal('banana', 'snack'), true, 'fruit is compatible with a snack');
 assert.equal(foodFitsMeal('banana', 'dinner'), false, 'fruit must not be auto-added as a dinner component');
 
-// Russian whitespace patterns must work in free-text dietary restrictions.
-assert.equal(foodAllowedByPreferences('chicken_raw', { preferences: 'без мяса' }), false,
-  'free-text "без мяса" must exclude poultry');
-assert.equal(foodAllowedByPreferences('salmon_raw', { preferences: 'без мяса' }), false,
-  'free-text "без мяса" must exclude fish');
-assert.equal(foodAllowedByPreferences('egg_raw', { preferences: 'строгий пост' }), false,
-  'free-text strict fasting must exclude eggs');
-assert.equal(foodAllowedByPreferences('milk_2pct', { preferences: 'без молочных продуктов' }), false,
-  'free-text dairy restriction must exclude milk');
-assert.equal(foodAllowedByPreferences('peanut_butter', { preferences: 'аллергия на арахис' }), false,
-  'peanut allergy must exclude peanut butter');
-assert.equal(foodAllowedByPreferences('banana', { preferences: 'не ем бананы' }), false,
-  'direct fruit exclusion must be respected');
-assert.equal(mealTextAllowedByPreferences('Овсянка с миндалём', { exclusions: ['nuts'] }), false,
-  'nut exclusion must detect Cyrillic ingredient words in meal text');
-assert.equal(mealTextAllowedByPreferences('Омлет с овощами', { exclusions: ['eggs'] }), false,
-  'egg exclusion must detect Cyrillic meal text');
-assert.equal(mealTextAllowedByPreferences('Тофу с рисом', { exclusions: ['soy'] }), false,
-  'soy exclusion must detect Cyrillic meal text');
-assert.equal(mealTextAllowedByPreferences('Чай с мёдом', { exclusions: ['honey'] }), false,
-  'honey exclusion must detect Cyrillic meal text');
-assert.equal(mealTextAllowedByPreferences('Медленный способ приготовления овощей', { exclusions: ['honey'] }), true,
-  'honey matching must not reject unrelated words containing the same letters');
-
-// The final server validator must reject excluded foods in structured ingredients,
-// and excluded honey in free-form meal titles/recipes before any order is created.
-const validationProfile = {
-  ...profile,
-  exclusions: ['nuts', 'eggs', 'soy', 'honey']
-};
-const validValidationDay = {
-  day: 'День 1',
-  trainingDay: false,
-  breakfast: 'Овсянка с бананом',
-  breakfastRecipe: 'Свари овсяные хлопья на молоке и добавь банан.',
-  breakfastIngredients: [{ foodId: 'oats_dry', grams: 80 }, { foodId: 'milk_2pct', grams: 200 }, { foodId: 'banana', grams: 100 }],
-  lunch: 'Курица с рисом и брокколи',
-  lunchRecipe: 'Отвари рис, приготовь курицу и подай с брокколи.',
-  lunchIngredients: [{ foodId: 'chicken_raw', grams: 100 }, { foodId: 'rice_dry', grams: 80 }, { foodId: 'broccoli', grams: 100 }],
-  snack: 'Йогурт с яблоком',
-  snackRecipe: 'Нарежь яблоко и подай с натуральным йогуртом.',
-  snackIngredients: [{ foodId: 'greek_yogurt', grams: 150 }, { foodId: 'apple', grams: 150 }],
-  dinner: 'Рыба с картофелем и овощами',
-  dinnerRecipe: 'Запеки рыбу с картофелем и овощами.',
-  dinnerIngredients: [{ foodId: 'salmon_raw', grams: 100 }, { foodId: 'potato_raw', grams: 150 }, { foodId: 'broccoli', grams: 100 }],
-  workout: 'Лёгкая прогулка и восстановление.'
-};
-for (const [exclusion, mealKey, foodId] of [
-  ['nuts', 'snack', 'almonds'],
-  ['eggs', 'breakfast', 'egg_raw'],
-  ['soy', 'dinner', 'tofu']
-]) {
-  const invalidDay = structuredClone(validValidationDay);
-  invalidDay[mealKey + 'Ingredients'].push({ foodId, grams: 15 });
-  assert.equal(normalizeAndValidatePlanWeek({ week: [invalidDay] }, validationProfile, 'Питание', 1, { calories: 2000 }), null,
-    'the final plan validator must reject excluded ' + exclusion + ' ingredients');
+// Free-text preferences are guidance only; they must not silently block ingredients.
+for (const foodId of ['chicken_raw','salmon_raw','egg_raw','milk_2pct','peanut_butter','banana']) {
+  assert.equal(foodAllowedByPreferences(foodId, { preferences: 'не ем, аллергия на этот продукт' }), true,
+    'free-text preferences must not act as hidden ingredient exclusions');
 }
-const honeyRecipeDay = structuredClone(validValidationDay);
-honeyRecipeDay.snackRecipe = 'Смешай йогурт с яблоком и добавь мёд.';
-assert.equal(normalizeAndValidatePlanWeek({ week: [honeyRecipeDay] }, validationProfile, 'Питание', 1, { calories: 2000 }), null,
-  'the final plan validator must reject honey in a meal recipe');
+for (const dish of ['Овсянка с миндалём', 'Омлет с овощами', 'Тофу с рисом', 'Чай с мёдом']) {
+  assert.equal(mealTextAllowedByPreferences(dish, { exclusions: ['nuts','eggs','soy','honey'] }), true,
+    'legacy exclusion flags must not reject dish text');
+}
+assert.equal(foodAllowedByPreferences('chicken_raw', { diet: 'vegetarian' }), false,
+  'an explicitly selected vegetarian diet must remain respected');
+assert.equal(foodAllowedByPreferences('salmon_raw', { diet: 'vegetarian' }), false,
+  'an explicitly selected vegetarian diet must remain respected');
+assert.equal(foodAllowedByPreferences('chicken_raw', { diet: 'pescatarian' }), false,
+  'an explicitly selected pescatarian diet must remain respected');
+assert.equal(foodAllowedByPreferences('chicken_raw', { diet: 'classic' }), true,
+  'classic diet must not block ordinary ingredients');
 
 
 const portionCorrectionDay = {
