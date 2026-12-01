@@ -12,6 +12,8 @@ assert.match(robokassaTestPage, /params\.get\('payment'\) === 'success' && \(par
   'Robokassa browser return must recognize InvId when the test flow omits Shp_ref');
 assert.match(robokassaTestPage, /'id=' \+ encodeURIComponent\(order\.id\)/,
   'test page must poll payment status by InvId when no client reference is returned');
+assert.match(robokassaTestPage, /полная цена выбранного тарифа: 990 \/ 1 990 \/ 3 990 ₽/,
+  'test page must display the real selected tariff price, not the obsolete 10 RUB amount');
 import {
   robokassaWebhook,
   paymentStatus,
