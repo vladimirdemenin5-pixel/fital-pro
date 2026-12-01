@@ -1416,7 +1416,8 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
 
   const clientRef = crypto.randomUUID().replaceAll('-', '');
   const now = new Date().toISOString();
-  const checkoutAmount = testMode ? '10.00' : product.amount;
+  // Test orders keep the real tariff amount; only the payment mode is simulated.
+  const checkoutAmount = product.amount;
   const order = await env.DB.prepare(
     'INSERT INTO pending_orders (client_ref,plan,amount,customer_contact,profile_json,plan_json,status,created_at,updated_at,pd_consent_at,pd_policy_version,offer_accepted_at,offer_version,is_test) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING inv_id'
   ).bind(clientRef, planKey, checkoutAmount, contact, JSON.stringify(profile), JSON.stringify(plan), 'pending', now, now, now, '2026-11-23', now, '2026-11-21', testMode ? 1 : 0).first();
@@ -1632,7 +1633,7 @@ async function testProductionBridge(request, env) {
     inv_id: 1,
     client_ref: '00000000000000000000000000000000',
     plan: 'Питание',
-    amount: '10.00'
+    amount: '990.00'
   };
   const checkoutSigner = await callProductionTestBridge(suppliedKey, { action: 'sign_checkout', ...probe }, env);
   if (!checkoutSigner.ok || !checkoutSigner.confirmation_url) {
@@ -1649,8 +1650,10 @@ async function testProductionBridge(request, env) {
   catch { return json({ ok: false, code: 'invalid_checkout_signer_response', error: 'Production вернул некорректную ссылку тестовой оплаты.' }, 502); }
   if (signedCheckout.hostname !== 'auth.robokassa.ru' ||
       signedCheckout.searchParams.get('IsTest') !== '1' ||
-      signedCheckout.searchParams.get('OutSum') !== '10.00' ||
-      !signedCheckout.searchParams.get('SignatureValue')) {
+      signedCheckout.searchParams.get('OutSum') !== probe.amount ||
+      !signedCheckout.searchParams.get('SignatureValue') ||
+      !signedCheckout.searchParams.get('Receipt') ||
+      signedCheckout.searchParams.get('Shp_ref') !== probe.client_ref) {
     return json({ ok: false, code: 'invalid_checkout_signer_response', error: 'Production вернул некорректные параметры тестовой подписи Robokassa.' }, 502);
   }
   const resultSigner = await callProductionTestBridge(suppliedKey, { action: 'sign_result', ...probe }, env);
@@ -1872,15 +1875,14 @@ async function productionTestBridge(request, env) {
       !/^[a-f0-9]{32}$/i.test(clientRef)) {
     return json({ error: 'Invalid test order details' }, 400);
   }
+  if (amount !== product.amount) return json({ error: 'Test amount mismatch' }, 400);
   if (action === 'sign_result') {
-    if (amount !== '10.00' && amount !== product.amount) return json({ error: 'Test amount mismatch' }, 400);
     const password2 = robokassaPassword(env, 2, true);
     if (!password2) return json({ error: 'Test Password #2 is not configured in Production' }, 503);
-    const fields = { OutSum: amount, InvId: String(invId) };
+    const fields = { OutSum: amount, InvId: String(invId), Shp_ref: clientRef };
     return json({ ok: true, signature: robokassaResultSignature(fields.OutSum, fields.InvId, password2, fields) });
   }
   if (action !== 'sign_checkout') return json({ error: 'Unsupported bridge action' }, 400);
-  if (amount !== '10.00') return json({ error: 'Test amount mismatch' }, 400);
   const merchant = clean(env.ROBOKASSA_MERCHANT_LOGIN, 120);
   const password1 = robokassaPassword(env, 1, true);
   if (!merchant || !password1) return json({ error: 'Test checkout credentials are not configured in Production' }, 503);
@@ -1888,12 +1890,18 @@ async function productionTestBridge(request, env) {
   params.set('MerchantLogin', merchant);
   params.set('OutSum', amount);
   params.set('InvId', String(invId));
-  params.set('Description', 'Fital Pro - oplata uslugi');
+  params.set('Description', product.label);
+  const receipt = { items: [{
+    name: product.label.slice(0, 128), quantity: 1, sum: Number(product.amount),
+    payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
+  }] };
+  const receiptForSignature = setRobokassaReceiptParameter(params, JSON.stringify(receipt));
   params.set('Culture', 'ru');
   params.set('Encoding', 'utf-8');
-  params.set('SignatureValue', buildRobokassaTestPaymentSignature({
-    merchant, outSum: amount, invId, password1
+  params.set('SignatureValue', buildRobokassaPaymentSignature({
+    merchant, outSum: amount, invId, receipt: receiptForSignature, password1, clientRef
   }));
+  params.set('Shp_ref', clientRef);
   params.set('IsTest', '1');
   return json({ ok: true, confirmation_url: 'https://auth.robokassa.ru/Merchant/Index.aspx?' + params.toString() });
 }
