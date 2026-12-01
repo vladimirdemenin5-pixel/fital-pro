@@ -65,9 +65,9 @@ function invalidateCheckout(showMessage = true) {
 function syncIntakeActionLabel() {
   const button = $('#generateButton');
   if (!button) return;
-  button.innerHTML = activeSubscriptionPlan && selectedPlan === activeSubscriptionPlan
-    ? 'Обновить план по анкете без повторной оплаты <span>↻</span>'
-    : 'Создать мой персональный план <span>↗</span>';
+  // The public intake form is a new-order flow. Existing members update the
+  // already-paid plan only through the prefilled profile editor in the cabinet.
+  button.innerHTML = 'Создать мой персональный план <span>↗</span>';
 }
 
 function choosePlan(plan, userInitiated = false) {
@@ -121,8 +121,10 @@ $('#intakeForm').addEventListener('submit', async function (event) {
     exclusions: fields.getAll('exclusions')
   };
   try {
-    // An active member who submits the questionnaire for the already-paid tariff
-    // must regenerate the saved plan, not create a second pending order/payment.
+    // The public intake form creates a new order. Never route it to the
+    // member profile endpoint: this form is intentionally blank/defaulted and
+    // is not the saved profile editor. Existing members use the prefilled form
+    // inside the cabinet to regenerate their current paid plan without checkout.
     const accessToken = localStorage.getItem(TOKEN_KEY);
     if (accessToken) {
       try {
@@ -130,24 +132,8 @@ $('#intakeForm').addEventListener('submit', async function (event) {
         const activePlan = member.subscription?.plan;
         if (prices[activePlan]) {
           activeSubscriptionPlan = activePlan;
-          if (!userSelectedPlan) {
-            choosePlan(activePlan);
-            requestPlan = activePlan;
-            requestRevision = intakeRevision;
-          }
           if (requestPlan === activePlan) {
-            const updated = await api('/api/profile', {
-              method: 'POST',
-              body: JSON.stringify(profile)
-            });
-            if (requestRevision !== intakeRevision) {
-              errorBox.textContent = 'Анкета изменилась во время пересборки. Повторите обновление плана.';
-              return;
-            }
-            renderFullPlan(updated.plan);
-            $('#account').classList.remove('is-hidden');
-            $('#profileMessage').textContent = 'Анкета сохранена. План обновлён в рамках активного тарифа ' + activePlan + '. Повторная оплата не требуется.';
-            showToast('Персональный план обновлён без повторной оплаты.');
+            errorBox.textContent = 'Этот тариф уже активен. Чтобы обновить меню без повторной оплаты, откройте личный кабинет и выберите «Изменить анкету и пересобрать программу».';
             $('#account').scrollIntoView({ behavior: 'smooth', block: 'start' });
             return;
           }
@@ -156,7 +142,6 @@ $('#intakeForm').addEventListener('submit', async function (event) {
         if (memberError.status === 401 || memberError.status === 403) {
           localStorage.removeItem(TOKEN_KEY);
           activeSubscriptionPlan = '';
-          syncIntakeActionLabel();
         } else {
           throw memberError;
         }
