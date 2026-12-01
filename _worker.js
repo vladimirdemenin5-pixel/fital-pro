@@ -2021,6 +2021,9 @@ async function paymentStatus(request, env) {
   const url = new URL(request.url);
   const ref = clean(url.searchParams.get('ref'), 80);
   const invId = Number(url.searchParams.get('id'));
+  if (ref && !/^[a-f0-9]{32}$/i.test(ref)) {
+    return json({ error: 'Некорректный идентификатор заказа.' }, 400);
+  }
   let order;
   if (ref) {
     order = await env.DB.prepare('SELECT * FROM pending_orders WHERE client_ref=?').bind(ref).first();
