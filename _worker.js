@@ -523,8 +523,8 @@ function foodAllowedByPreferences(foodId, profile) {
   if (exclusions.has('nuts')) ['almonds','walnuts','peanut_butter'].forEach(id => blocked.add(id));
   if (exclusions.has('eggs')) blocked.add('egg_raw');
   if (exclusions.has('soy')) blocked.add('tofu');
-  if (/веган|строг(ий|ая)\\s+пост|только\\s+растительн/.test(preferences)) ['chicken_raw','turkey_raw','salmon_raw','cod_raw','egg_raw','greek_yogurt','cottage_cheese','milk_2pct','cheddar'].forEach(id => blocked.add(id));
-  else if (/вегетариан|без\\s+мяса/.test(preferences)) ['chicken_raw','turkey_raw','salmon_raw','cod_raw'].forEach(id => blocked.add(id));
+  if (/веган|строг(ий|ая)\s+пост|только\s+растительн/.test(preferences)) ['chicken_raw','turkey_raw','salmon_raw','cod_raw','egg_raw','greek_yogurt','cottage_cheese','milk_2pct','cheddar'].forEach(id => blocked.add(id));
+  else if (/вегетариан|без\s+мяса/.test(preferences)) ['chicken_raw','turkey_raw','salmon_raw','cod_raw'].forEach(id => blocked.add(id));
   if (/глютен|целиак|пшениц/.test(preferences)) ['oats_dry','pasta_dry','wholegrain_bread'].forEach(id => blocked.add(id));
   if (/лактоз|молочн|молок|молочк/.test(preferences)) ['greek_yogurt','cottage_cheese','milk_2pct','cheddar'].forEach(id => blocked.add(id));
   if (/орех/.test(preferences)) ['almonds','walnuts','peanut_butter'].forEach(id => blocked.add(id));
@@ -538,7 +538,7 @@ function foodAllowedByPreferences(foodId, profile) {
   if (/банан/.test(preferences)) blocked.add('banana');
   if (/авокад/.test(preferences)) blocked.add('avocado');
   const foodName = FOOD_CATALOG[foodId]?.name?.toLowerCase() || '';
-  const directExclusion = /(?:без|не ем|не люблю|исключить|аллерг(?:ия|ен)? на)\\s+[^.;,]{0,30}/g;
+  const directExclusion = /(?:без|не ем|не люблю|исключить|аллерг(?:ия|ен)? на)\s+[^.;,]{0,30}/g;
   for (const match of preferences.matchAll(directExclusion)) {
     const phrase = match[0];
     if (phrase.includes('арахис') && foodId === 'peanut_butter') return false;
@@ -603,11 +603,13 @@ function rebalanceDayNutrition(day, targets, profile) {
 function mealTextAllowedByPreferences(value, profile) {
   const text = String(value || '').toLowerCase();
   const exclusions = new Set(Array.isArray(profile?.exclusions) ? profile.exclusions : []);
+  // JavaScript \\b is ASCII-oriented and does not delimit Cyrillic words.
+  // Use explicit Cyrillic letter/number boundaries for Russian ingredient names.
   const forbidden = [
-    [exclusions.has('nuts'), /\\b(?:орехи|миндаль|грецк(?:ий|ие) орех|арахис|арахисовая паста)\\b/i],
-    [exclusions.has('eggs'), /\\b(?:яйц(?:о|а|ами)?|омлет)\\b/i],
-    [exclusions.has('soy'), /\\b(?:соя|тофу|соевый|соевое)\\b/i],
-    [exclusions.has('honey'), /\\bм[её]д\\b/i]
+    [exclusions.has('nuts'), /(?:^|[^а-яё])(?:орехи|миндаль|грецк(?:ий|ие) орех|арахис|арахисовая паста)(?=$|[^а-яё])/i],
+    [exclusions.has('eggs'), /(?:^|[^а-яё])(?:яйц(?:о|а|ами|у|ом)?|омлет)(?=$|[^а-яё])/i],
+    [exclusions.has('soy'), /(?:^|[^а-яё])(?:соя|тофу|соевый|соевое)(?=$|[^а-яё])/i],
+    [exclusions.has('honey'), /(?:^|[^а-яё])м[её]д(?=$|[^а-яё])/i]
   ];
   return !forbidden.some(([enabled, pattern]) => enabled && pattern.test(text));
 }
@@ -2029,9 +2031,16 @@ async function paymentStatus(request, env) {
   }
   if (!order) return json({ status: 'pending' });
   const checkoutCookieName = 'fitalpro_checkout_' + order.client_ref;
-  const checkoutCookies = (request.headers.get('Cookie') || '').split(';').map(item => item.trim());
+  const checkoutCookies = (request.headers.get('Cookie') || '').split(';').map(item => item.trim()).filter(Boolean);
+  const hasOrderCookie = checkoutCookies.some(item => item.startsWith(checkoutCookieName + '='));
   const checkoutCookie = checkoutCookies.find(item => item.startsWith(checkoutCookieName + '='))?.slice(checkoutCookieName.length + 1) || '';
-  if (checkoutCookie !== order.client_ref) return json({ status: 'pending' });
+  // A 128-bit random client_ref is itself a bearer recovery credential. Permit
+  // status recovery by that exact reference when browser cookies were cleared,
+  // but preserve strict cookie matching whenever the browser sends this order's cookie.
+  // Invoice-ID-only lookups still require the HttpOnly checkout cookie.
+  if ((hasOrderCookie && checkoutCookie !== order.client_ref) || (!ref && checkoutCookie !== order.client_ref)) {
+    return json({ status: 'pending' });
+  }
   // Release the token only after the webhook has saved both the profile and full plan.
   // This prevents a partially completed activation from opening an empty cabinet.
   const subscription = await env.DB.prepare(
@@ -2889,4 +2898,4 @@ export default {
   }
 };
 
-export { setRobokassaReceiptParameter, buildRobokassaPaymentSignature, setRobokassaRedirectParameters, robokassaResultSignature, verifyRobokassaResultSignature, robokassaWebhook, paymentStatus, testCheckout, completeTestCheckout, aiPlanDiagnostic, aiDataFlowDiagnostic, generateAiPlan, generateCatalogFallbackPlan, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, rebalanceDayNutrition, foodAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal };
+export { setRobokassaReceiptParameter, buildRobokassaPaymentSignature, setRobokassaRedirectParameters, robokassaResultSignature, verifyRobokassaResultSignature, robokassaWebhook, paymentStatus, testCheckout, completeTestCheckout, aiPlanDiagnostic, aiDataFlowDiagnostic, generateAiPlan, generateCatalogFallbackPlan, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, rebalanceDayNutrition, foodAllowedByPreferences, mealTextAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal };
