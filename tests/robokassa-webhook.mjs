@@ -814,6 +814,16 @@ try {
   assert.equal(serviceBindingCalls, 3,
     'Preview service binding must reach Production for authorize, checkout signature and ResultURL signature');
 
+  const transportOnlyCheck = await worker.fetch(new Request(
+    'https://fitalpro.test/api/checkout-test/bridge-check', { method: 'POST' }
+  ), serviceBindingEnv);
+  assert.equal(transportOnlyCheck.status, 200);
+  const transportOnlyPayload = await transportOnlyCheck.json();
+  assert.equal(transportOnlyPayload.bridge, 'reachable');
+  assert.equal(transportOnlyPayload.authentication, 'challenge_received');
+  assert.equal(serviceBindingCalls, 4,
+    'unauthenticated transport probe must reach Production and receive its expected 401 challenge');
+
   const wrongMethodBridgeCheck = await worker.fetch(new Request(
     'https://fitalpro.test/api/checkout-test/bridge-check', { method: 'GET' }
   ), previewBridgeEnv);
