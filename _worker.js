@@ -512,7 +512,8 @@ function explicitAllergyMatches(text, foodId) {
     [/соя|тофу|соев/, ['tofu']],
     [/молок|молоч|лактоз/, ['greek_yogurt','cottage_cheese','milk_2pct','cheddar']],
     [/рыб|морепродукт/, ['salmon_raw','cod_raw']],
-    [/глютен|пшениц|целиак/, ['oats_dry','pasta_dry','wholegrain_bread']]
+    [/глютен|пшениц|целиак/, ['oats_dry','pasta_dry','wholegrain_bread']],
+    [/м[её]д/, []]
   ];
   return rules.some(([pattern, ids]) => pattern.test(value) && ids.includes(foodId));
 }
@@ -538,7 +539,8 @@ function mealTextAllowedByPreferences(value, profile) {
     [/соя|тофу|соев/, /соя|тофу|соев/],
     [/молок|молоч|лактоз/, /молок|молоч|лактоз/],
     [/рыб|морепродукт/, /рыб|морепродукт/],
-    [/глютен|пшениц|целиак/, /глютен|пшениц/]
+    [/глютен|пшениц|целиак/, /глютен|пшениц/],
+    [/м[её]д/, /(?:^|[^а-яё])м[её]д(?:а|ом|у|е)?(?=$|[^а-яё])/]
   ];
   return !rules.some(([allergy, ingredient]) =>
     allergy.test(clean(profile?.preferences, 700)) && ingredient.test(text)
