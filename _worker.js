@@ -2823,6 +2823,12 @@ export default {
               const previewReturn = new URL('https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev/');
               previewReturn.searchParams.set('payment', 'success');
               previewReturn.searchParams.set('id', String(invId));
+              const suppliedRef = getField(callbackFields, 'Shp_ref');
+              // Carry the signed order reference to Preview so payment recovery
+              // can use the high-entropy ref even when checkout cookies are absent.
+              if (/^[a-f0-9]{32}$/i.test(suppliedRef)) {
+                previewReturn.searchParams.set('ref', suppliedRef);
+              }
               return Response.redirect(previewReturn.toString(), 303);
             }
           }
