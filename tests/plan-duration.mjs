@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import worker, { generateAiPlan, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, aiPlanDiagnostic, aiDataFlowDiagnostic, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, rebalanceDayNutrition, foodAllowedByPreferences, mealTextAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal } from '../_worker.js';
+import worker, { generateAiPlan, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, aiPlanDiagnostic, aiDataFlowDiagnostic, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, normalizeAndValidatePlanWeek, rebalanceDayNutrition, foodAllowedByPreferences, mealTextAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal } from '../_worker.js';
 import { readFile } from 'node:fs/promises';
 
 const workerSource = await readFile(new URL('../_worker.js', import.meta.url), 'utf8');
@@ -73,6 +73,8 @@ assert.equal(healthWithoutGroqBody.db, true, 'D1 schema readiness must be indepe
 const healthWithBrokenD1 = await worker.fetch(new Request('https://fitalpro.test/health'), { AI: {}, DB: makeHealthDb('payments') });
 assert.equal((await healthWithBrokenD1.json()).db, false, 'health must fail closed when a required D1 table is missing');
 const appSource = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+assert.ok(appSource.includes("if (prices[subscription.plan]) choosePlan(subscription.plan);"),
+  'the questionnaire tariff must synchronize to the active member subscription instead of always showing the default PRO tariff');
 const htmlSource = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
 assert.ok(htmlSource.includes('Если ИИ временно недоступен или не может сформировать полный проверенный план, заказ и оплата не создаются') &&
   htmlSource.includes('Если все генеративные модели недоступны или не формируют полный проверенный план, заказ и оплата не создаются') &&
@@ -282,6 +284,45 @@ assert.equal(mealTextAllowedByPreferences('Чай с мёдом', { exclusions: 
   'honey exclusion must detect Cyrillic meal text');
 assert.equal(mealTextAllowedByPreferences('Медленный способ приготовления овощей', { exclusions: ['honey'] }), true,
   'honey matching must not reject unrelated words containing the same letters');
+
+// The final server validator must reject excluded foods in structured ingredients,
+// and excluded honey in free-form meal titles/recipes before any order is created.
+const validationProfile = {
+  ...profile,
+  exclusions: ['nuts', 'eggs', 'soy', 'honey']
+};
+const validValidationDay = {
+  day: 'День 1',
+  trainingDay: false,
+  breakfast: 'Овсянка с бананом',
+  breakfastRecipe: 'Свари овсяные хлопья на молоке и добавь банан.',
+  breakfastIngredients: [{ foodId: 'oats_dry', grams: 80 }, { foodId: 'milk_2pct', grams: 200 }, { foodId: 'banana', grams: 100 }],
+  lunch: 'Курица с рисом и брокколи',
+  lunchRecipe: 'Отвари рис, приготовь курицу и подай с брокколи.',
+  lunchIngredients: [{ foodId: 'chicken_raw', grams: 100 }, { foodId: 'rice_dry', grams: 80 }, { foodId: 'broccoli', grams: 100 }],
+  snack: 'Йогурт с яблоком',
+  snackRecipe: 'Нарежь яблоко и подай с натуральным йогуртом.',
+  snackIngredients: [{ foodId: 'greek_yogurt', grams: 150 }, { foodId: 'apple', grams: 150 }],
+  dinner: 'Рыба с картофелем и овощами',
+  dinnerRecipe: 'Запеки рыбу с картофелем и овощами.',
+  dinnerIngredients: [{ foodId: 'salmon_raw', grams: 100 }, { foodId: 'potato_raw', grams: 150 }, { foodId: 'broccoli', grams: 100 }],
+  workout: 'Лёгкая прогулка и восстановление.'
+};
+for (const [exclusion, mealKey, foodId] of [
+  ['nuts', 'snack', 'almonds'],
+  ['eggs', 'breakfast', 'egg_raw'],
+  ['soy', 'dinner', 'tofu']
+]) {
+  const invalidDay = structuredClone(validValidationDay);
+  invalidDay[mealKey + 'Ingredients'].push({ foodId, grams: 15 });
+  assert.equal(normalizeAndValidatePlanWeek({ week: [invalidDay] }, validationProfile, 'Питание', 1, { calories: 2000 }), null,
+    'the final plan validator must reject excluded ' + exclusion + ' ingredients');
+}
+const honeyRecipeDay = structuredClone(validValidationDay);
+honeyRecipeDay.snackRecipe = 'Смешай йогурт с яблоком и добавь мёд.';
+assert.equal(normalizeAndValidatePlanWeek({ week: [honeyRecipeDay] }, validationProfile, 'Питание', 1, { calories: 2000 }), null,
+  'the final plan validator must reject honey in a meal recipe');
+
 
 const portionCorrectionDay = {
  day:'День 1',trainingDay:false,
