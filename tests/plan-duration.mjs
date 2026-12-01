@@ -289,6 +289,12 @@ for (const dish of ['Овсянка с миндалём', 'Омлет с ово�
   assert.equal(mealTextAllowedByPreferences(dish, { exclusions: ['nuts','eggs','soy','honey'] }), true,
     'legacy exclusion flags must not reject dish text');
 }
+assert.equal(foodAllowedByPreferences('peanut_butter', { preferences: 'аллергия на арахис' }), false,
+  'an explicitly stated peanut allergy must remain a hard safety constraint');
+assert.equal(mealTextAllowedByPreferences('Овсянка с миндалём', { preferences: 'аллергия на орехи' }), false,
+  'an explicitly stated nut allergy must reject matching meal text');
+assert.equal(foodAllowedByPreferences('peanut_butter', { preferences: 'не люблю арахис' }), true,
+  'a taste preference must not become a hidden ingredient exclusion');
 assert.equal(foodAllowedByPreferences('chicken_raw', { diet: 'vegetarian' }), false,
   'an explicitly selected vegetarian diet must remain respected');
 assert.equal(foodAllowedByPreferences('salmon_raw', { diet: 'vegetarian' }), false,
