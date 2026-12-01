@@ -1599,7 +1599,7 @@ async function testProductionBridge(request, env) {
       error: 'Этот Preview Worker не настроен для защищённой проверки Production-моста. Заказы и оплата не создавались.'
     }, 503);
   }
-  const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
+  const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' }, env);
   if (!authorized.ok) {
     const status = ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production',
       'bridge_wrong_method', 'bridge_non_json_response', 'bridge_rejected'].includes(authorized.code) ? 503 : 401;
@@ -1621,7 +1621,7 @@ async function testProductionBridge(request, env) {
     plan: 'Питание',
     amount: '10.00'
   };
-  const checkoutSigner = await callProductionTestBridge(suppliedKey, { action: 'sign_checkout', ...probe });
+  const checkoutSigner = await callProductionTestBridge(suppliedKey, { action: 'sign_checkout', ...probe }, env);
   if (!checkoutSigner.ok || !checkoutSigner.confirmation_url) {
     const status = ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production',
       'bridge_wrong_method', 'bridge_non_json_response', 'bridge_rejected'].includes(checkoutSigner.code) ? 503 : 502;
@@ -1640,7 +1640,7 @@ async function testProductionBridge(request, env) {
       !signedCheckout.searchParams.get('SignatureValue')) {
     return json({ ok: false, code: 'invalid_checkout_signer_response', error: 'Production вернул некорректные параметры тестовой подписи Robokassa.' }, 502);
   }
-  const resultSigner = await callProductionTestBridge(suppliedKey, { action: 'sign_result', ...probe });
+  const resultSigner = await callProductionTestBridge(suppliedKey, { action: 'sign_result', ...probe }, env);
   if (!resultSigner.ok || !/^[a-f0-9]{32}$/i.test(clean(resultSigner.signature, 64))) {
     const status = ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production',
       'bridge_wrong_method', 'bridge_non_json_response', 'bridge_rejected'].includes(resultSigner.code) ? 503 : 502;
@@ -1669,7 +1669,7 @@ async function testCheckout(request, env) {
   }
   const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
   if (bridgeMode) {
-    const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
+    const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' }, env);
     if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production', 'bridge_wrong_method', 'bridge_non_json_response', 'bridge_rejected'].includes(authorized.code) ? 503 : 401);
   } else {
     const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
@@ -1688,7 +1688,7 @@ async function completeTestCheckout(request, env) {
   }
   const bridgeMode = env.FITALPRO_USE_PRODUCTION_ROBOKASSA_BRIDGE === '1';
   if (bridgeMode) {
-    const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
+    const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' }, env);
     if (!authorized.ok) return json({ error: previewBridgeAuthorizationError(authorized) }, ['bridge_unreachable', 'bridge_secret_missing', 'bridge_not_production', 'bridge_wrong_method', 'bridge_non_json_response', 'bridge_rejected'].includes(authorized.code) ? 503 : 401);
   } else {
     const expectedKey = clean(env.ROBOKASSA_TEST_ACCESS_KEY, 256);
@@ -1759,16 +1759,22 @@ function isProductionWorkerRequest(request) {
 }
 const PREVIEW_ROBOKASSA_CALLBACK_URL = 'https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev/internal/robokassa-test-callback';
 
-async function callProductionTestBridge(accessKey, payload) {
+async function callProductionTestBridge(accessKey, payload, env) {
   const key = clean(accessKey, 256);
   if (!key) return { ok: false };
   try {
-    const response = await fetch(PRODUCTION_TEST_BRIDGE_URL, {
+    const bridgeRequest = new Request(PRODUCTION_TEST_BRIDGE_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15000)
     });
+    // Worker Previews cannot reliably reach another Worker on workers.dev
+    // through global fetch. This Preview-only service binding targets the
+    // deployed Production Worker directly and leaves Production config intact.
+    const response = env?.PRODUCTION_ROBOKASSA_BRIDGE
+      ? await env.PRODUCTION_ROBOKASSA_BRIDGE.fetch(bridgeRequest)
+      : await fetch(bridgeRequest);
     const contentType = response.headers.get('content-type') || '';
     let data = {};
     if (contentType.toLowerCase().includes('application/json')) {
@@ -1915,7 +1921,7 @@ async function receivePreviewRobokassaCallback(request, env) {
   if (request.method !== 'POST' || env?.FITALPRO_PREVIEW_CI !== '1') return plain('Not found', 404);
   const authorization = request.headers.get('authorization') || '';
   const suppliedKey = authorization.startsWith('Bearer ') ? clean(authorization.slice(7), 256) : '';
-  const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' });
+  const authorized = await callProductionTestBridge(suppliedKey, { action: 'authorize' }, env);
   if (!authorized.ok) return plain('Not found', 404);
   return await robokassaWebhook(request, env, { signatureVerifiedByProduction: true });
 }
