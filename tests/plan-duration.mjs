@@ -107,8 +107,9 @@ assert.ok(liveIntegrationSource.includes("const includesTraining = item.key !== 
   liveIntegrationSource.includes('const expectedTrainingDay = includesTraining &&'),
   'the 7-day nutrition tariff must not be validated against the PRO workout schedule');
 assert.ok(pullRequestWorkflow.includes('--name fital-pro-redesign-groq-ready') &&
-  liveIntegrationSource.includes("hostname.startsWith('fital-pro-redesign-groq-ready-red-waterfall-2af8.')"),
-  'the full Preview integration script must accept the exact Worker Preview name published by the PR workflow');
+  liveIntegrationSource.includes("'fital-pro-redesign-groq-ready-red-waterfall-2af8.'") &&
+  liveIntegrationSource.includes("'fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.'"),
+  'the live AI validator must accept only the existing PR53 and PR63 Preview Worker names');
 const productionWorkflowSource = productionWorkflow;
 assert.ok(productionWorkflowSource.includes('if [ -n "$GROQ_API_KEY" ]') &&
   productionWorkflowSource.includes('wrangler secret put GROQ_API_KEY --name red-waterfall-2af8') &&
