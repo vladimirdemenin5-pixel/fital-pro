@@ -1971,10 +1971,9 @@ async function robokassaWebhook(request, env, options = {}) {
   }
 
   const suppliedRef = getField(values, 'Shp_ref');
-  if (Number(order.is_test) !== 1 && (!suppliedRef || suppliedRef !== order.client_ref)) {
-    return plain('Order reference mismatch', 400);
-  }
-  if (Number(order.is_test) === 1 && suppliedRef && suppliedRef !== order.client_ref) {
+  // Every server-side ResultURL must identify the exact pending order.
+  // Test-mode callbacks are not exempt: the bridge signs and forwards Shp_ref too.
+  if (!suppliedRef || suppliedRef !== order.client_ref) {
     return plain('Order reference mismatch', 400);
   }
   const paidAmount = Number(outSum);
