@@ -182,5 +182,27 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
+          # Verify the exact GitHub Actions token/account pairing before the read-only D1 query.
+          node --input-type=module <<'NODE'
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const expectedAccount = process.env.CLOUDFLARE_ACCOUNT_ID;
+          if (!token || !expectedAccount) throw new Error('Cloudflare GitHub Actions credentials are missing.');
+          const headers = { Authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+          const api = async (path) => {
+            const response = await fetch(`https://api.cloudflare.com/client/v4${path}`, { headers });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || data.success !== true) {
+              const errors = (data.errors || []).map(x => `${x.code}: ${x.message}`).join('; ');
+              throw new Error(`Cloudflare API ${path} returned HTTP ${response.status}: ${errors || 'request failed'}`);
+            }
+            return data.result;
+          };
+          const verification = await api('/user/tokens/verify');
+          if (verification.status !== 'active') throw new Error(`GitHub Actions Cloudflare token is not active (status: ${verification.status || 'unknown'}).`);
+          const accounts = await api('/accounts?per_page=50');
+          const match = accounts.some(account => account.id === expectedAccount);
+          console.log(`Cloudflare token status: active; account memberships returned: ${accounts.length}; CLOUDFLARE_ACCOUNT_ID belongs to this token: ${match ? 'yes' : 'NO'}.`);
+          if (!match) throw new Error('The GitHub CLOUDFLARE_ACCOUNT_ID is not among the accounts accessible to the token stored in CLOUDFLARE_API_TOKEN. This is an account/token mismatch, not a D1 SQL problem.');
+          NODE
           # Schema inventory only. No customer data, payment records, or writes.
           npx wrangler d1 execute fital-pro-preview-db --remote --config wrangler.preview-migrations.jsonc --command "SELECT name, sql FROM sqlite_master WHERE type='table' ORDER BY name;" --json
