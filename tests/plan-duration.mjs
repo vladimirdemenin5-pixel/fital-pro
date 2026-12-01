@@ -3,6 +3,15 @@ import worker, { generateAiPlan, runAiTextWithFallback, runAiInferenceWithTimeou
 import { readFile } from 'node:fs/promises';
 
 const workerSource = await readFile(new URL('../_worker.js', import.meta.url), 'utf8');
+const appSource = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+assert.ok(appSource.indexOf("const member = await api('/api/me')") < appSource.indexOf("const generatedCheckout = await api('/api/checkout'"),
+  'an active member must be checked before the public checkout can create a new order');
+assert.match(appSource, /api\('\/api\/profile',\s*\{\s*method: 'POST'/,
+  'an active member submitting the current paid tariff must update the saved profile and plan without a new payment');
+assert.match(appSource, /requestPlan === activePlan/,
+  'a deliberately selected different tariff must remain a separate paid checkout');
+assert.match(appSource, /activeSubscriptionPlan && selectedPlan === activeSubscriptionPlan/,
+  'the questionnaire action must clearly identify a no-repeat-payment update for the active tariff');
 for (const example of [
   '"breakfastIngredients":[{"foodId":"oats_dry","grams":60},{"foodId":"banana","grams":50}]',
   '"lunchIngredients":[{"foodId":"chicken_raw","grams":120},{"foodId":"rice_dry","grams":50}]',
