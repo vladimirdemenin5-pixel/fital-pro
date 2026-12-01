@@ -1436,32 +1436,24 @@ async function checkout(request, env, forceTestMode = false, bridgeAccessKey = '
     params.set('MerchantLogin', merchant);
     params.set('OutSum', checkoutAmount);
     params.set('InvId', String(invId));
-    params.set('Description', testMode ? 'Fital Pro - oplata uslugi' : product.label);
-    if (testMode) {
-      params.set('Culture', 'ru');
-      params.set('Encoding', 'utf-8');
-      params.set('SignatureValue', buildRobokassaTestPaymentSignature({
-        merchant, outSum: checkoutAmount, invId, password1
-      }));
-      params.set('IsTest', '1');
-    } else {
-      const receipt = { items: [{
-        name: product.label.slice(0, 128), quantity: 1, sum: Number(product.amount),
-        payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
-      }] };
-      const receiptForSignature = setRobokassaReceiptParameter(params, JSON.stringify(receipt));
-      params.set('Culture', 'ru');
-      params.set('Encoding', 'utf-8');
-      const { successUrl2, failUrl2 } = setRobokassaRedirectParameters(params, {
-        forceTestMode, requestUrl: request.url, clientRef
-      });
-      const signature = buildRobokassaPaymentSignature({
-        merchant, outSum: product.amount, invId, receipt: receiptForSignature,
-        successUrl2, failUrl2, password1, clientRef
-      });
-      params.set('SignatureValue', signature);
-      params.set('Shp_ref', clientRef);
-    }
+    params.set('Description', product.label);
+    const receipt = { items: [{
+      name: product.label.slice(0, 128), quantity: 1, sum: Number(product.amount),
+      payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
+    }] };
+    const receiptForSignature = setRobokassaReceiptParameter(params, JSON.stringify(receipt));
+    params.set('Culture', 'ru');
+    params.set('Encoding', 'utf-8');
+    const { successUrl2, failUrl2 } = setRobokassaRedirectParameters(params, {
+      forceTestMode, requestUrl: request.url, clientRef
+    });
+    const signature = buildRobokassaPaymentSignature({
+      merchant, outSum: checkoutAmount, invId, receipt: receiptForSignature,
+      successUrl2, failUrl2, password1, clientRef
+    });
+    params.set('SignatureValue', testMode ? signature.toUpperCase() : signature);
+    params.set('Shp_ref', clientRef);
+    if (testMode) params.set('IsTest', '1');
     confirmationUrl = 'https://auth.robokassa.ru/Merchant/Index.aspx?' + params.toString();
   }
 
@@ -2271,17 +2263,21 @@ async function aiDataFlowDiagnostic(request, env) {
     const successUrl2 = encodeURIComponent(confirmation.searchParams.get('SuccessUrl2') || '');
     const failUrl2 = encodeURIComponent(confirmation.searchParams.get('FailUrl2') || '');
     const paymentSignature = confirmation.searchParams.get('SignatureValue') || '';
-    const expectedPaymentSignature = buildRobokassaTestPaymentSignature({
-      merchant: 'FitalPro-CI',
-      outSum,
-      invId,
-      password1: testPassword1
-    });
+    const receiptJson = JSON.stringify({ items: [{
+      name: PLANS[planKey].label.slice(0, 128), quantity: 1, sum: Number(PLANS[planKey].amount),
+      payment_method: 'full_prepayment', payment_object: 'service', tax: 'none'
+    }] });
+    const receiptForSignature = encodeURIComponent(receiptJson);
+    const expectedPaymentSignature = buildRobokassaPaymentSignature({
+      merchant: 'FitalPro-CI', outSum, invId, receipt: receiptForSignature,
+      password1: testPassword1, clientRef
+    }).toUpperCase();
     if (!Number.isSafeInteger(invId) || invId < 1 || outSum !== PLANS[planKey].amount ||
         !sameHash(paymentSignature, expectedPaymentSignature) ||
-        confirmation.searchParams.has('Shp_ref') || confirmation.searchParams.has('Receipt') ||
+        confirmation.searchParams.get('Shp_ref') !== clientRef ||
+        confirmation.searchParams.get('Receipt') !== receiptForSignature ||
         confirmation.searchParams.get('IsTest') !== '1' ||
-        confirmation.searchParams.get('Description') !== 'Fital Pro - oplata uslugi') {
+        confirmation.searchParams.get('Description') !== PLANS[planKey].label) {
       throw new Error('Тестовый checkout сформировал некорректную подпись или параметры Robokassa.');
     }
 
@@ -2302,7 +2298,8 @@ async function aiDataFlowDiagnostic(request, env) {
     stage = 'payment-webhook';
     const callbackFields = {
       OutSum: outSum,
-      InvId: String(invId)
+      InvId: String(invId),
+      Shp_ref: clientRef
     };
     callbackFields.SignatureValue = robokassaResultSignature(outSum, invId, testPassword2, callbackFields);
     const webhookResponse = await robokassaWebhook(new Request('https://fitalpro.internal/webhooks/robokassa', {
