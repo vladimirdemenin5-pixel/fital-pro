@@ -606,10 +606,10 @@ function mealTextAllowedByPreferences(value, profile) {
   // JavaScript \\b is ASCII-oriented and does not delimit Cyrillic words.
   // Use explicit Cyrillic letter/number boundaries for Russian ingredient names.
   const forbidden = [
-    [exclusions.has('nuts'), /(?:^|[^а-яё])(?:орехи|миндаль|грецк(?:ий|ие) орех|арахис|арахисовая паста)(?=$|[^а-яё])/i],
-    [exclusions.has('eggs'), /(?:^|[^а-яё])(?:яйц(?:о|а|ами|у|ом)?|омлет)(?=$|[^а-яё])/i],
-    [exclusions.has('soy'), /(?:^|[^а-яё])(?:соя|тофу|соевый|соевое)(?=$|[^а-яё])/i],
-    [exclusions.has('honey'), /(?:^|[^а-яё])м[её]д(?=$|[^а-яё])/i]
+    [exclusions.has('nuts'), /(?:^|[^а-яё])(?:орех(?:и|ов|ами|ах)?|миндал(?:ь|я|ем|ём|ю|е)?|грецк(?:ий|ие|ого|ими)\s+орех(?:и|ов|ами)?|арахис(?:а|ом|е)?|арахисов(?:ая|ое|ую)\s+паста)(?=$|[^а-яё])/i],
+    [exclusions.has('eggs'), /(?:^|[^а-яё])(?:яйц(?:о|а|ами|у|ом|е)?|омлет(?:ы|а|ом|е)?)(?=$|[^а-яё])/i],
+    [exclusions.has('soy'), /(?:^|[^а-яё])(?:соя|тофу|соев(?:ый|ое|ая|ые|ого|ым|ом))(?=$|[^а-яё])/i],
+    [exclusions.has('honey'), /(?:^|[^а-яё])м[её]д(?:а|ом|у|е)?(?=$|[^а-яё])/i]
   ];
   return !forbidden.some(([enabled, pattern]) => enabled && pattern.test(text));
 }
