@@ -69,7 +69,7 @@ jobs:
         run: echo "Live AI provider calls are intentionally excluded from PR CI; deterministic AI-to-D1-to-cabinet and Robokassa bridge regressions run in the test suite."
 
   pr63-preview-robokassa-flow:
-    if: (github.event_name == 'pull_request' && github.event.pull_request.number == 63 && github.event.pull_request.head.ref == 'fix/robokassa-test-reference-flow' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && github.ref == 'refs/heads/fix/robokassa-test-reference-flow')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/fix/robokassa-test-reference-flow'
     needs: verify
     permissions:
       contents: read
