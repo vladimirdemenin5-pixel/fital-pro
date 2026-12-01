@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import worker, { generateAiPlan, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, aiPlanDiagnostic, aiDataFlowDiagnostic, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, rebalanceDayNutrition, foodAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal } from '../_worker.js';
+import worker, { generateAiPlan, runAiTextWithFallback, runAiInferenceWithTimeout, runGroqInferenceWithTimeout, aiPlanDiagnostic, aiDataFlowDiagnostic, buildLocalPlanChatReply, buildLocalPremiumDiaryReview, FOOD_CATALOG, buildPlanResponseSchema, diagnosePlanWeekFailure, rebalanceDayNutrition, foodAllowedByPreferences, mealTextAllowedByPreferences, foodRole, foodCanReplaceFood, foodFitsMeal } from '../_worker.js';
 import { readFile } from 'node:fs/promises';
 
 const workerSource = await readFile(new URL('../_worker.js', import.meta.url), 'utf8');
@@ -257,6 +257,30 @@ assert.equal(foodFitsMeal('cod_raw', 'dinner'), true, 'fish is compatible with d
 assert.equal(foodFitsMeal('cod_raw', 'snack'), false, 'fish must not be auto-added to a snack');
 assert.equal(foodFitsMeal('banana', 'snack'), true, 'fruit is compatible with a snack');
 assert.equal(foodFitsMeal('banana', 'dinner'), false, 'fruit must not be auto-added as a dinner component');
+
+// Russian whitespace patterns must work in free-text dietary restrictions.
+assert.equal(foodAllowedByPreferences('chicken_raw', { preferences: 'без мяса' }), false,
+  'free-text "без мяса" must exclude poultry');
+assert.equal(foodAllowedByPreferences('salmon_raw', { preferences: 'без мяса' }), false,
+  'free-text "без мяса" must exclude fish');
+assert.equal(foodAllowedByPreferences('egg_raw', { preferences: 'строгий пост' }), false,
+  'free-text strict fasting must exclude eggs');
+assert.equal(foodAllowedByPreferences('milk_2pct', { preferences: 'без молочных продуктов' }), false,
+  'free-text dairy restriction must exclude milk');
+assert.equal(foodAllowedByPreferences('peanut_butter', { preferences: 'аллергия на арахис' }), false,
+  'peanut allergy must exclude peanut butter');
+assert.equal(foodAllowedByPreferences('banana', { preferences: 'не ем бананы' }), false,
+  'direct fruit exclusion must be respected');
+assert.equal(mealTextAllowedByPreferences('Овсянка с миндалём', { exclusions: ['nuts'] }), false,
+  'nut exclusion must detect Cyrillic ingredient words in meal text');
+assert.equal(mealTextAllowedByPreferences('Омлет с овощами', { exclusions: ['eggs'] }), false,
+  'egg exclusion must detect Cyrillic meal text');
+assert.equal(mealTextAllowedByPreferences('Тофу с рисом', { exclusions: ['soy'] }), false,
+  'soy exclusion must detect Cyrillic meal text');
+assert.equal(mealTextAllowedByPreferences('Чай с мёдом', { exclusions: ['honey'] }), false,
+  'honey exclusion must detect Cyrillic meal text');
+assert.equal(mealTextAllowedByPreferences('Медленный способ приготовления овощей', { exclusions: ['honey'] }), true,
+  'honey matching must not reject unrelated words containing the same letters');
 
 const portionCorrectionDay = {
  day:'День 1',trainingDay:false,
