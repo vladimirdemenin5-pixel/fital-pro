@@ -142,3 +142,31 @@ jobs:
         env:
           FITALPRO_WORKER_URL: ${{ steps.preview.outputs.url }}
         run: node scripts/live-ai-plans.mjs
+
+  pr63-live-ai-plans:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 63 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/robokassa-test-reference-flow' && contains(github.event.pull_request.labels.*.name, 'run-live-ai-check')
+    needs: [test, d1-preview-isolation]
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    name: PR #63 real AI plans (7, 14, 30 days; no D1 writes)
+    steps:
+      - name: Check out PR source
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Verify real AI plans on the isolated Preview Worker
+        env:
+          FITALPRO_AI_TARGET: preview
+          FITALPRO_WORKER_URL: https://fix-robokassa-preview-bridge-diagnostics-red-waterfall-2af8.vladimirdemenin5.workers.dev
+          FITALPRO_AI_PLANS: Питание,PRO,Premium
+        run: node scripts/live-ai-plan-validation.mjs
