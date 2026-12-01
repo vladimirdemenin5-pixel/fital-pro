@@ -2036,7 +2036,7 @@ async function paymentStatus(request, env) {
   const checkoutCookies = (request.headers.get('Cookie') || '').split(';').map(item => item.trim()).filter(Boolean);
   const hasOrderCookie = checkoutCookies.some(item => item.startsWith(checkoutCookieName + '='));
   const checkoutCookie = checkoutCookies.find(item => item.startsWith(checkoutCookieName + '='))?.slice(checkoutCookieName.length + 1) || '';
-  // A 128-bit random client_ref is itself a bearer recovery credential. Permit
+  // A UUIDv4 client_ref has 122 random bits and is itself a bearer recovery credential. Permit
   // status recovery by that exact reference when browser cookies were cleared,
   // but preserve strict cookie matching whenever the browser sends this order's cookie.
   // Invoice-ID-only lookups still require the HttpOnly checkout cookie.
