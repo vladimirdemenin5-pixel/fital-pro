@@ -180,7 +180,7 @@ const password2 = 'test-password-2';
 const env = { DB: new MockD1(), ROBOKASSA_IS_TEST: '0', ROBOKASSA_TEST_PASSWORD2: password2 };
 const order = {
   inv_id: 42,
-  client_ref: 'safe-test-order',
+  client_ref: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   plan: 'Питание',
   amount: '990.00',
   customer_contact: 'test@example.invalid',
@@ -247,6 +247,24 @@ payload = await response.json();
 assert.equal(payload.status, 'active');
 assert.ok(payload.access_token, 'access token is released only after profile and plan are stored');
 const originalToken = payload.access_token;
+
+// A paid customer can recover access with the unguessable 128-bit order reference
+// even if the browser's HttpOnly checkout cookie was cleared.
+const referenceRecovery = await paymentStatus(new Request(
+  'https://fitalpro.test/api/payment-status?ref=' + order.client_ref
+), env);
+const recoveredPayload = await referenceRecovery.json();
+assert.equal(recoveredPayload.status, 'active');
+assert.equal(recoveredPayload.access_token, payload.access_token);
+
+// Invoice IDs are sequential and are not bearer credentials: without the
+// order-specific HttpOnly cookie they must not disclose an access token.
+const invoiceWithoutCookie = await paymentStatus(new Request(
+  'https://fitalpro.test/api/payment-status?id=' + order.inv_id
+), env);
+const invoiceWithoutCookiePayload = await invoiceWithoutCookie.json();
+assert.equal(invoiceWithoutCookiePayload.status, 'pending');
+assert.equal(invoiceWithoutCookiePayload.access_token, undefined);
 
 // Replaying the same signed ResultURL must be idempotent: one payment,
 // one subscription, same token, no duplicate profile/plan rows.
